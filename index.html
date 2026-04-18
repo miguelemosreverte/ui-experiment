@@ -1,0 +1,1903 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Segment Viewer</title>
+<style>* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #1a1a2e;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100vh;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: #e0e0e0;
+}
+h1 { margin: 20px 0 10px; font-size: 18px; font-weight: 500; color: #aaa; }
+#container { position: relative; display: inline-block; cursor: crosshair; }
+#original { display: block; max-width: 95vw; max-height: 80vh; }
+#dof-canvas {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none; display: none;
+}
+#highlight {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  pointer-events: none;
+}
+#video-overlay {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  object-fit: contain; z-index: 5; display: none;
+}
+#tooltip {
+  position: fixed; display: none;
+  background: rgba(10, 10, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px; padding: 10px 14px; font-size: 13px;
+  pointer-events: none; z-index: 1000;
+  backdrop-filter: blur(8px); box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+  min-width: 140px;
+}
+#tooltip .seg-id { font-weight: 700; font-size: 15px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; }
+#tooltip .swatch { width: 14px; height: 14px; border-radius: 3px; display: inline-block; border: 1px solid rgba(255,255,255,0.3); }
+#tooltip .detail { color: #999; font-size: 12px; line-height: 1.6; }
+#sidebar {
+  position: fixed; right: 0; top: 0; width: 220px; height: 100vh;
+  overflow-y: auto; background: rgba(10, 10, 30, 0.85);
+  border-left: 1px solid rgba(255,255,255,0.08);
+  padding: 16px 12px; font-size: 12px; backdrop-filter: blur(8px);
+}
+#sidebar h2 { font-size: 13px; color: #888; margin-bottom: 10px; font-weight: 500; }
+.seg-row { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 4px; cursor: pointer; transition: background 0.15s; }
+.seg-row:hover, .seg-row.active { background: rgba(255,255,255,0.08); }
+.seg-row .swatch { width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0; }
+.seg-row .label { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.seg-row .area { color: #666; font-size: 11px; }
+#layer-bar { display: flex; gap: 6px; margin: 8px 0 12px; flex-wrap: wrap; }
+.layer-btn {
+  padding: 5px 14px; border-radius: 5px;
+  border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05);
+  color: #888; font-size: 12px; cursor: pointer; transition: all 0.15s; font-family: inherit;
+}
+.layer-btn:hover { background: rgba(255,255,255,0.1); color: #ccc; }
+.layer-btn.active { background: rgba(100,140,255,0.2); border-color: rgba(100,140,255,0.5); color: #fff; }
+.layer-btn kbd { display: inline-block; background: rgba(255,255,255,0.1); border-radius: 3px; padding: 0 4px; font-size: 11px; margin-right: 4px; font-family: inherit; }
+.clickable-seg { cursor: pointer !important; }
+#action-hint {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  background: rgba(100,140,255,0.25); border: 1px solid rgba(100,140,255,0.5);
+  border-radius: 8px; padding: 8px 18px; font-size: 13px; color: #cdf;
+  display: none; z-index: 1001; backdrop-filter: blur(8px);
+}
+
+/* Fullscreen mode (toggle with F): hide chrome, fit image to viewport */
+body.fullscreen {
+  background: #000;
+  flex-direction: row;
+  justify-content: center;
+  height: 100vh; width: 100vw; overflow: hidden;
+}
+body.fullscreen h1,
+body.fullscreen #layer-bar,
+body.fullscreen #sidebar { display: none !important; }
+body.fullscreen #container { cursor: default; }
+body.fullscreen #original {
+  max-width: 100vw; max-height: 100vh;
+  width: auto; height: auto;
+}
+</style>
+</head>
+<body>
+<div id="loading-overlay" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#1a1a2e;z-index:9999;color:#888;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:14px">
+  <div style="margin-bottom:8px">Loading viewer&hellip;</div>
+  <div id="loading-status" style="font-size:12px;color:#555"></div>
+</div>
+<h1>Segment Viewer</h1>
+<div id="layer-bar"></div>
+<div id="container">
+  <img id="original">
+  <canvas id="dof-canvas"></canvas>
+  <video id="video-overlay"></video>
+  <canvas id="highlight"></canvas>
+</div>
+<canvas id="hitmap-canvas" style="display:none"></canvas>
+<div id="tooltip"><div class="seg-id"><span class="swatch"></span><span class="name"></span></div><div class="detail"></div></div>
+<div id="action-hint"></div>
+<div id="sidebar"><h2>Segments</h2><div id="seg-list"></div></div>
+<script>window.__VIEWER_INLINE__ = {"hitmap":{"#d41111":"seg-00","#25f461":"seg-01","#8506e0":"seg-02","#eed52b":"seg-03","#0bb7da":"seg-04","#f91f95":"seg-05","#42d411":"seg-06","#2e25f4":"seg-07","#e04f06":"seg-08","#2beea5":"seg-09","#c90bda":"seg-10","#ccf91f":"seg-11","#1172d4":"seg-12","#f42550":"seg-13","#06e018":"seg-14","#742bee":"seg-15","#da960b":"seg-16","#1ff9f1":"seg-17","#d411a3":"seg-18","#83f425":"seg-19","#0629e0":"seg-20","#ee442b":"seg-21","#0bda62":"seg-22","#ba1ff9":"seg-23","#d4d411":"seg-24","#25b7f4":"seg-25","#e00660":"seg-26","#42ee2b":"seg-27","#2f0bda":"seg-28","#f9841f":"seg-29","#11d4a4":"seg-30","#f425ea":"seg-31","#96e006":"seg-32","#2b73ee":"seg-33","#da0b1c":"seg-34","#1ff94e":"seg-35","#7411d4":"seg-36","#f4ca25":"seg-37","#06cce0":"seg-38","#ee2ba4":"seg-39","#4fda0b":"seg-40","#1f27f9":"seg-41","#d44311":"seg-42","#25f496":"seg-43","#bd06e0":"seg-44","#d4ee2b":"seg-45","#0b83da":"seg-46","#f91f5d":"seg-47","#11d412":"seg-48","#6325f4":"seg-49"},"segments":[{"id":"seg-00","color":"#d41111","area":"18.8%","areaPixels":195930,"bbox":{"minX":0,"minY":0,"maxX":577,"maxY":783}},{"id":"seg-01","color":"#25f461","area":"18.6%","areaPixels":193574,"bbox":{"minX":577,"minY":0,"maxX":1183,"maxY":817}},{"id":"seg-02","color":"#8506e0","area":"16.8%","areaPixels":175441,"bbox":{"minX":0,"minY":0,"maxX":1183,"maxY":787}},{"id":"seg-03","color":"#eed52b","area":"11.5%","areaPixels":120257,"bbox":{"minX":283,"minY":139,"maxX":573,"maxY":683}},{"id":"seg-04","color":"#0bb7da","area":"10.1%","areaPixels":105678,"bbox":{"minX":0,"minY":590,"maxX":1183,"maxY":879}},{"id":"seg-05","color":"#f91f95","area":"6.5%","areaPixels":67596,"bbox":{"minX":181,"minY":147,"maxX":464,"maxY":679}},{"id":"seg-06","color":"#42d411","area":"6.3%","areaPixels":65248,"bbox":{"minX":287,"minY":233,"maxX":463,"maxY":672},"name":"door"},{"id":"seg-07","color":"#2e25f4","area":"6.2%","areaPixels":64372,"bbox":{"minX":485,"minY":500,"maxX":973,"maxY":793}},{"id":"seg-08","color":"#e04f06","area":"5.9%","areaPixels":61967,"bbox":{"minX":607,"minY":124,"maxX":1141,"maxY":688}},{"id":"seg-09","color":"#2beea5","area":"5.9%","areaPixels":61912,"bbox":{"minX":921,"minY":177,"maxX":1141,"maxY":798}},{"id":"seg-10","color":"#c90bda","area":"5.9%","areaPixels":61385,"bbox":{"minX":955,"minY":180,"maxX":1141,"maxY":684}},{"id":"seg-11","color":"#ccf91f","area":"4.8%","areaPixels":49982,"bbox":{"minX":94,"minY":111,"maxX":585,"maxY":679}},{"id":"seg-12","color":"#1172d4","area":"4.7%","areaPixels":48845,"bbox":{"minX":337,"minY":728,"maxX":872,"maxY":879}},{"id":"seg-13","color":"#f42550","area":"2.5%","areaPixels":26272,"bbox":{"minX":539,"minY":0,"maxX":1089,"maxY":134}},{"id":"seg-14","color":"#06e018","area":"2.3%","areaPixels":24476,"bbox":{"minX":35,"minY":273,"maxX":213,"maxY":807}},{"id":"seg-15","color":"#742bee","area":"2.3%","areaPixels":24475,"bbox":{"minX":35,"minY":512,"maxX":213,"maxY":807}},{"id":"seg-16","color":"#da960b","area":"2.3%","areaPixels":23573,"bbox":{"minX":107,"minY":89,"maxX":492,"maxY":207}},{"id":"seg-17","color":"#1ff9f1","area":"2.0%","areaPixels":21170,"bbox":{"minX":588,"minY":123,"maxX":1052,"maxY":290}},{"id":"seg-18","color":"#d411a3","area":"2.0%","areaPixels":20982,"bbox":{"minX":37,"minY":662,"maxX":212,"maxY":806}},{"id":"seg-19","color":"#83f425","area":"1.9%","areaPixels":20095,"bbox":{"minX":588,"minY":197,"maxX":991,"maxY":287}},{"id":"seg-20","color":"#0629e0","area":"1.9%","areaPixels":19635,"bbox":{"minX":177,"minY":226,"maxX":286,"maxY":508},"name":"outside"},{"id":"seg-21","color":"#ee442b","area":"1.8%","areaPixels":18270,"bbox":{"minX":780,"minY":541,"maxX":948,"maxY":793}},{"id":"seg-22","color":"#0bda62","area":"1.7%","areaPixels":17987,"bbox":{"minX":608,"minY":539,"maxX":948,"maxY":793}},{"id":"seg-23","color":"#ba1ff9","area":"1.7%","areaPixels":17848,"bbox":{"minX":816,"minY":589,"maxX":946,"maxY":793}},{"id":"seg-24","color":"#d4d411","area":"1.5%","areaPixels":15800,"bbox":{"minX":263,"minY":0,"maxX":814,"maxY":87}},{"id":"seg-25","color":"#25b7f4","area":"1.3%","areaPixels":13699,"bbox":{"minX":922,"minY":720,"maxX":1148,"maxY":850}},{"id":"seg-26","color":"#e00660","area":"1.3%","areaPixels":13656,"bbox":{"minX":184,"minY":586,"maxX":401,"maxY":716}},{"id":"seg-27","color":"#42ee2b","area":"1.3%","areaPixels":13584,"bbox":{"minX":594,"minY":531,"maxX":738,"maxY":717}},{"id":"seg-28","color":"#2f0bda","area":"1.3%","areaPixels":13555,"bbox":{"minX":1019,"minY":721,"maxX":1148,"maxY":849}},{"id":"seg-29","color":"#f9841f","area":"1.3%","areaPixels":13554,"bbox":{"minX":343,"minY":0,"maxX":601,"maxY":93}},{"id":"seg-30","color":"#11d4a4","area":"1.3%","areaPixels":13368,"bbox":{"minX":603,"minY":556,"maxX":716,"maxY":717}},{"id":"seg-31","color":"#f425ea","area":"1.3%","areaPixels":13055,"bbox":{"minX":183,"minY":586,"maxX":595,"maxY":712},"name":"outside"},{"id":"seg-32","color":"#96e006","area":"1.2%","areaPixels":12975,"bbox":{"minX":899,"minY":669,"maxX":1032,"maxY":806}},{"id":"seg-33","color":"#2b73ee","area":"1.1%","areaPixels":10992,"bbox":{"minX":174,"minY":465,"maxX":282,"maxY":594},"name":"outside"},{"id":"seg-34","color":"#da0b1c","area":"1.0%","areaPixels":10530,"bbox":{"minX":281,"minY":207,"maxX":372,"maxY":649}},{"id":"seg-35","color":"#1ff94e","area":"0.9%","areaPixels":9723,"bbox":{"minX":692,"minY":650,"maxX":813,"maxY":749}},{"id":"seg-36","color":"#7411d4","area":"0.8%","areaPixels":8139,"bbox":{"minX":704,"minY":540,"maxX":830,"maxY":735}},{"id":"seg-37","color":"#f4ca25","area":"0.8%","areaPixels":8050,"bbox":{"minX":716,"minY":579,"maxX":830,"maxY":721}},{"id":"seg-38","color":"#06cce0","area":"0.8%","areaPixels":7924,"bbox":{"minX":61,"minY":507,"maxX":184,"maxY":668}},{"id":"seg-39","color":"#ee2ba4","area":"0.8%","areaPixels":7907,"bbox":{"minX":173,"minY":510,"maxX":282,"maxY":594},"name":"outside"},{"id":"seg-40","color":"#4fda0b","area":"0.7%","areaPixels":7814,"bbox":{"minX":93,"minY":516,"maxX":184,"maxY":662}},{"id":"seg-41","color":"#1f27f9","area":"0.7%","areaPixels":7727,"bbox":{"minX":0,"minY":0,"maxX":62,"maxY":194}},{"id":"seg-42","color":"#d44311","area":"0.7%","areaPixels":7705,"bbox":{"minX":177,"minY":814,"maxX":350,"maxY":879}},{"id":"seg-43","color":"#25f496","area":"0.7%","areaPixels":7528,"bbox":{"minX":514,"minY":609,"maxX":613,"maxY":695}},{"id":"seg-44","color":"#bd06e0","area":"0.7%","areaPixels":7092,"bbox":{"minX":175,"minY":197,"maxX":281,"maxY":364}},{"id":"seg-45","color":"#d4ee2b","area":"0.7%","areaPixels":7012,"bbox":{"minX":866,"minY":283,"maxX":958,"maxY":386}},{"id":"seg-46","color":"#0b83da","area":"0.7%","areaPixels":6927,"bbox":{"minX":120,"minY":517,"maxX":183,"maxY":663}},{"id":"seg-47","color":"#f91f5d","area":"0.6%","areaPixels":6488,"bbox":{"minX":175,"minY":197,"maxX":280,"maxY":304}},{"id":"seg-48","color":"#11d412","area":"0.5%","areaPixels":5140,"bbox":{"minX":843,"minY":837,"maxX":1072,"maxY":879}},{"id":"seg-49","color":"#6325f4","area":"0.5%","areaPixels":4933,"bbox":{"minX":361,"minY":809,"maxX":514,"maxY":879}}],"interactions":[{"trigger":["door"],"type":"video-toggle","label":"Door","states":{"default":{"video":"door-0-60fps.mp4","next":"closed"},"closed":{"video":"door-1-60fps.mp4","next":"default"}},"initialState":"default"},{"trigger":["outside"],"type":"video-toggle","label":"Go Outside","states":{"default":{"video":"go-outside-60fps.mp4","next":"outside"}},"initialState":"default"}],"layers":{},"stateData":{"open":{"hitmap":{"#d41111":"seg-00","#25f461":"seg-01","#8506e0":"seg-02","#eed52b":"seg-03","#0bb7da":"seg-04","#f91f95":"seg-05","#42d411":"seg-06","#2e25f4":"seg-07","#e04f06":"seg-08","#2beea5":"seg-09","#c90bda":"seg-10","#ccf91f":"seg-11","#1172d4":"seg-12","#f42550":"seg-13","#06e018":"seg-14"},"segments":[{"id":"seg-00","color":"#d41111","area":"34.0%","areaPixels":355929,"bbox":{"minX":0,"minY":0,"maxX":1391,"maxY":751}},{"id":"seg-01","color":"#25f461","area":"25.4%","areaPixels":266056,"bbox":{"minX":752,"minY":68,"maxX":1169,"maxY":751}},{"id":"seg-02","color":"#8506e0","area":"15.8%","areaPixels":165052,"bbox":{"minX":811,"minY":117,"maxX":1103,"maxY":751},"name":"door"},{"id":"seg-03","color":"#eed52b","area":"13.9%","areaPixels":145888,"bbox":{"minX":0,"minY":0,"maxX":212,"maxY":751}},{"id":"seg-04","color":"#0bb7da","area":"12.2%","areaPixels":127617,"bbox":{"minX":415,"minY":89,"maxX":752,"maxY":719}},{"id":"seg-05","color":"#f91f95","area":"11.5%","areaPixels":120050,"bbox":{"minX":416,"minY":89,"maxX":751,"maxY":486}},{"id":"seg-06","color":"#42d411","area":"6.8%","areaPixels":71673,"bbox":{"minX":410,"minY":513,"maxX":753,"maxY":751}},{"id":"seg-07","color":"#2e25f4","area":"6.4%","areaPixels":67359,"bbox":{"minX":241,"minY":75,"maxX":396,"maxY":751}},{"id":"seg-08","color":"#e04f06","area":"3.7%","areaPixels":39156,"bbox":{"minX":190,"minY":0,"maxX":318,"maxY":751}},{"id":"seg-09","color":"#2beea5","area":"3.7%","areaPixels":39134,"bbox":{"minX":190,"minY":0,"maxX":269,"maxY":751}},{"id":"seg-10","color":"#c90bda","area":"3.3%","areaPixels":34888,"bbox":{"minX":1068,"minY":105,"maxX":1173,"maxY":751}},{"id":"seg-11","color":"#ccf91f","area":"3.1%","areaPixels":32482,"bbox":{"minX":910,"minY":111,"maxX":1171,"maxY":751}},{"id":"seg-12","color":"#1172d4","area":"1.8%","areaPixels":19265,"bbox":{"minX":414,"minY":442,"maxX":751,"maxY":536}},{"id":"seg-13","color":"#f42550","area":"0.9%","areaPixels":9758,"bbox":{"minX":171,"minY":0,"maxX":212,"maxY":751}},{"id":"seg-14","color":"#06e018","area":"0.9%","areaPixels":9467,"bbox":{"minX":392,"minY":48,"maxX":845,"maxY":96}}]},"closed":{"hitmap":{"#d41111":"seg-00","#25f461":"seg-01","#8506e0":"seg-02","#eed52b":"seg-03","#0bb7da":"seg-04","#f91f95":"seg-05","#42d411":"seg-06","#2e25f4":"seg-07","#e04f06":"seg-08","#2beea5":"seg-09","#c90bda":"seg-10","#ccf91f":"seg-11","#1172d4":"seg-12","#f42550":"seg-13","#06e018":"seg-14","#742bee":"seg-15","#da960b":"seg-16","#1ff9f1":"seg-17","#d411a3":"seg-18","#83f425":"seg-19","#0629e0":"seg-20","#ee442b":"seg-21","#0bda62":"seg-22","#ba1ff9":"seg-23","#d4d411":"seg-24","#25b7f4":"seg-25","#e00660":"seg-26","#42ee2b":"seg-27","#2f0bda":"seg-28","#f9841f":"seg-29","#11d4a4":"seg-30","#f425ea":"seg-31","#96e006":"seg-32","#2b73ee":"seg-33","#da0b1c":"seg-34","#1ff94e":"seg-35","#7411d4":"seg-36","#f4ca25":"seg-37","#06cce0":"seg-38","#ee2ba4":"seg-39","#4fda0b":"seg-40","#1f27f9":"seg-41","#d44311":"seg-42","#25f496":"seg-43","#bd06e0":"seg-44","#d4ee2b":"seg-45","#0b83da":"seg-46","#f91f5d":"seg-47","#11d412":"seg-48","#6325f4":"seg-49"},"segments":[{"id":"seg-00","color":"#d41111","area":"22.6%","areaPixels":235166,"bbox":{"minX":0,"minY":0,"maxX":575,"maxY":785}},{"id":"seg-01","color":"#25f461","area":"19.5%","areaPixels":203690,"bbox":{"minX":9,"minY":0,"maxX":1183,"maxY":874}},{"id":"seg-02","color":"#8506e0","area":"19.3%","areaPixels":200799,"bbox":{"minX":577,"minY":0,"maxX":1183,"maxY":824}},{"id":"seg-03","color":"#eed52b","area":"9.6%","areaPixels":100375,"bbox":{"minX":108,"minY":89,"maxX":492,"maxY":676}},{"id":"seg-04","color":"#0bb7da","area":"9.1%","areaPixels":95202,"bbox":{"minX":0,"minY":589,"maxX":1183,"maxY":879}},{"id":"seg-05","color":"#f91f95","area":"8.9%","areaPixels":92386,"bbox":{"minX":0,"minY":678,"maxX":1183,"maxY":879}},{"id":"seg-06","color":"#42d411","area":"7.5%","areaPixels":78033,"bbox":{"minX":171,"minY":211,"maxX":455,"maxY":676}},{"id":"seg-07","color":"#2e25f4","area":"7.4%","areaPixels":77022,"bbox":{"minX":138,"minY":94,"maxX":371,"maxY":675}},{"id":"seg-08","color":"#e04f06","area":"7.3%","areaPixels":76531,"bbox":{"minX":179,"minY":226,"maxX":370,"maxY":674},"name":"door"},{"id":"seg-09","color":"#2beea5","area":"6.0%","areaPixels":62459,"bbox":{"minX":612,"minY":121,"maxX":1138,"maxY":785}},{"id":"seg-10","color":"#c90bda","area":"5.9%","areaPixels":61482,"bbox":{"minX":954,"minY":196,"maxX":1138,"maxY":693}},{"id":"seg-11","color":"#ccf91f","area":"5.9%","areaPixels":61450,"bbox":{"minX":829,"minY":183,"maxX":1138,"maxY":694}},{"id":"seg-12","color":"#1172d4","area":"5.8%","areaPixels":60751,"bbox":{"minX":484,"minY":491,"maxX":971,"maxY":794}},{"id":"seg-13","color":"#f42550","area":"5.8%","areaPixels":59954,"bbox":{"minX":483,"minY":259,"maxX":971,"maxY":794}},{"id":"seg-14","color":"#06e018","area":"5.4%","areaPixels":56569,"bbox":{"minX":262,"minY":0,"maxX":1086,"maxY":277}},{"id":"seg-15","color":"#742bee","area":"5.4%","areaPixels":56088,"bbox":{"minX":262,"minY":0,"maxX":1086,"maxY":135}},{"id":"seg-16","color":"#da960b","area":"4.7%","areaPixels":48710,"bbox":{"minX":333,"minY":724,"maxX":874,"maxY":879}},{"id":"seg-17","color":"#1ff9f1","area":"4.7%","areaPixels":48667,"bbox":{"minX":333,"minY":724,"maxX":1131,"maxY":879}},{"id":"seg-18","color":"#d411a3","area":"2.5%","areaPixels":26136,"bbox":{"minX":540,"minY":0,"maxX":1087,"maxY":134}},{"id":"seg-19","color":"#83f425","area":"2.4%","areaPixels":24654,"bbox":{"minX":36,"minY":273,"maxX":214,"maxY":807}},{"id":"seg-20","color":"#0629e0","area":"2.3%","areaPixels":23934,"bbox":{"minX":36,"minY":513,"maxX":213,"maxY":807}},{"id":"seg-21","color":"#ee442b","area":"2.2%","areaPixels":23221,"bbox":{"minX":108,"minY":89,"maxX":493,"maxY":207}},{"id":"seg-22","color":"#0bda62","area":"2.1%","areaPixels":21671,"bbox":{"minX":36,"minY":661,"maxX":213,"maxY":806}},{"id":"seg-23","color":"#ba1ff9","area":"1.9%","areaPixels":20271,"bbox":{"minX":588,"minY":135,"maxX":991,"maxY":287}},{"id":"seg-24","color":"#d4d411","area":"1.9%","areaPixels":20142,"bbox":{"minX":589,"minY":198,"maxX":991,"maxY":287}},{"id":"seg-25","color":"#25b7f4","area":"1.8%","areaPixels":18557,"bbox":{"minX":811,"minY":535,"maxX":969,"maxY":794}},{"id":"seg-26","color":"#e00660","area":"1.3%","areaPixels":13949,"bbox":{"minX":603,"minY":505,"maxX":738,"maxY":718}},{"id":"seg-27","color":"#42ee2b","area":"1.3%","areaPixels":13901,"bbox":{"minX":344,"minY":0,"maxX":603,"maxY":93}},{"id":"seg-28","color":"#2f0bda","area":"1.3%","areaPixels":13844,"bbox":{"minX":603,"minY":527,"maxX":964,"maxY":718}},{"id":"seg-29","color":"#f9841f","area":"1.3%","areaPixels":13645,"bbox":{"minX":603,"minY":557,"maxX":717,"maxY":718}},{"id":"seg-30","color":"#11d4a4","area":"1.3%","areaPixels":13527,"bbox":{"minX":920,"minY":721,"maxX":1148,"maxY":848}},{"id":"seg-31","color":"#f425ea","area":"1.3%","areaPixels":13480,"bbox":{"minX":1019,"minY":720,"maxX":1148,"maxY":849}},{"id":"seg-32","color":"#96e006","area":"1.2%","areaPixels":13004,"bbox":{"minX":900,"minY":671,"maxX":1029,"maxY":806}},{"id":"seg-33","color":"#2b73ee","area":"0.9%","areaPixels":9629,"bbox":{"minX":692,"minY":650,"maxX":811,"maxY":747}},{"id":"seg-34","color":"#da0b1c","area":"0.9%","areaPixels":9371,"bbox":{"minX":16,"minY":647,"maxX":419,"maxY":785}},{"id":"seg-35","color":"#1ff94e","area":"0.9%","areaPixels":9173,"bbox":{"minX":204,"minY":648,"maxX":418,"maxY":732}},{"id":"seg-36","color":"#7411d4","area":"0.9%","areaPixels":8886,"bbox":{"minX":754,"minY":284,"maxX":958,"maxY":435}},{"id":"seg-37","color":"#f4ca25","area":"0.8%","areaPixels":8169,"bbox":{"minX":370,"minY":455,"maxX":469,"maxY":599}},{"id":"seg-38","color":"#06cce0","area":"0.8%","areaPixels":8054,"bbox":{"minX":370,"minY":505,"maxX":469,"maxY":599}},{"id":"seg-39","color":"#ee2ba4","area":"0.7%","areaPixels":7812,"bbox":{"minX":370,"minY":551,"maxX":469,"maxY":686}},{"id":"seg-40","color":"#4fda0b","area":"0.7%","areaPixels":7783,"bbox":{"minX":370,"minY":574,"maxX":494,"maxY":686}},{"id":"seg-41","color":"#1f27f9","area":"0.7%","areaPixels":7504,"bbox":{"minX":514,"minY":610,"maxX":613,"maxY":696}},{"id":"seg-42","color":"#d44311","area":"0.7%","areaPixels":7297,"bbox":{"minX":372,"minY":364,"maxX":477,"maxY":438}},{"id":"seg-43","color":"#25f496","area":"0.7%","areaPixels":6978,"bbox":{"minX":865,"minY":294,"maxX":958,"maxY":386}},{"id":"seg-44","color":"#bd06e0","area":"0.7%","areaPixels":6906,"bbox":{"minX":372,"minY":437,"maxX":467,"maxY":514}},{"id":"seg-45","color":"#d4ee2b","area":"0.5%","areaPixels":5658,"bbox":{"minX":186,"minY":457,"maxX":359,"maxY":502}},{"id":"seg-46","color":"#0b83da","area":"0.5%","areaPixels":5247,"bbox":{"minX":1020,"minY":720,"maxX":1148,"maxY":771}},{"id":"seg-47","color":"#f91f5d","area":"0.5%","areaPixels":5081,"bbox":{"minX":50,"minY":239,"maxX":114,"maxY":445}},{"id":"seg-48","color":"#11d412","area":"0.5%","areaPixels":4908,"bbox":{"minX":282,"minY":203,"maxX":404,"maxY":296}},{"id":"seg-49","color":"#6325f4","area":"0.4%","areaPixels":4600,"bbox":{"minX":555,"minY":407,"maxX":625,"maxY":508}}]},"default":{"hitmap":{"#d41111":"seg-00","#25f461":"seg-01","#8506e0":"seg-02","#eed52b":"seg-03","#0bb7da":"seg-04","#f91f95":"seg-05","#42d411":"seg-06","#2e25f4":"seg-07","#e04f06":"seg-08","#2beea5":"seg-09","#c90bda":"seg-10","#ccf91f":"seg-11","#1172d4":"seg-12","#f42550":"seg-13","#06e018":"seg-14","#742bee":"seg-15","#da960b":"seg-16","#1ff9f1":"seg-17","#d411a3":"seg-18","#83f425":"seg-19","#0629e0":"seg-20","#ee442b":"seg-21","#0bda62":"seg-22","#ba1ff9":"seg-23","#d4d411":"seg-24","#25b7f4":"seg-25","#e00660":"seg-26","#42ee2b":"seg-27","#2f0bda":"seg-28","#f9841f":"seg-29","#11d4a4":"seg-30","#f425ea":"seg-31","#96e006":"seg-32","#2b73ee":"seg-33","#da0b1c":"seg-34","#1ff94e":"seg-35","#7411d4":"seg-36","#f4ca25":"seg-37","#06cce0":"seg-38","#ee2ba4":"seg-39","#4fda0b":"seg-40","#1f27f9":"seg-41","#d44311":"seg-42","#25f496":"seg-43","#bd06e0":"seg-44","#d4ee2b":"seg-45","#0b83da":"seg-46","#f91f5d":"seg-47","#11d412":"seg-48","#6325f4":"seg-49"},"segments":[{"id":"seg-00","color":"#d41111","area":"18.8%","areaPixels":195930,"bbox":{"minX":0,"minY":0,"maxX":577,"maxY":783}},{"id":"seg-01","color":"#25f461","area":"18.6%","areaPixels":193574,"bbox":{"minX":577,"minY":0,"maxX":1183,"maxY":817}},{"id":"seg-02","color":"#8506e0","area":"16.8%","areaPixels":175441,"bbox":{"minX":0,"minY":0,"maxX":1183,"maxY":787}},{"id":"seg-03","color":"#eed52b","area":"11.5%","areaPixels":120257,"bbox":{"minX":283,"minY":139,"maxX":573,"maxY":683}},{"id":"seg-04","color":"#0bb7da","area":"10.1%","areaPixels":105678,"bbox":{"minX":0,"minY":590,"maxX":1183,"maxY":879}},{"id":"seg-05","color":"#f91f95","area":"6.5%","areaPixels":67596,"bbox":{"minX":181,"minY":147,"maxX":464,"maxY":679}},{"id":"seg-06","color":"#42d411","area":"6.3%","areaPixels":65248,"bbox":{"minX":287,"minY":233,"maxX":463,"maxY":672},"name":"door"},{"id":"seg-07","color":"#2e25f4","area":"6.2%","areaPixels":64372,"bbox":{"minX":485,"minY":500,"maxX":973,"maxY":793}},{"id":"seg-08","color":"#e04f06","area":"5.9%","areaPixels":61967,"bbox":{"minX":607,"minY":124,"maxX":1141,"maxY":688}},{"id":"seg-09","color":"#2beea5","area":"5.9%","areaPixels":61912,"bbox":{"minX":921,"minY":177,"maxX":1141,"maxY":798}},{"id":"seg-10","color":"#c90bda","area":"5.9%","areaPixels":61385,"bbox":{"minX":955,"minY":180,"maxX":1141,"maxY":684}},{"id":"seg-11","color":"#ccf91f","area":"4.8%","areaPixels":49982,"bbox":{"minX":94,"minY":111,"maxX":585,"maxY":679}},{"id":"seg-12","color":"#1172d4","area":"4.7%","areaPixels":48845,"bbox":{"minX":337,"minY":728,"maxX":872,"maxY":879}},{"id":"seg-13","color":"#f42550","area":"2.5%","areaPixels":26272,"bbox":{"minX":539,"minY":0,"maxX":1089,"maxY":134}},{"id":"seg-14","color":"#06e018","area":"2.3%","areaPixels":24476,"bbox":{"minX":35,"minY":273,"maxX":213,"maxY":807}},{"id":"seg-15","color":"#742bee","area":"2.3%","areaPixels":24475,"bbox":{"minX":35,"minY":512,"maxX":213,"maxY":807}},{"id":"seg-16","color":"#da960b","area":"2.3%","areaPixels":23573,"bbox":{"minX":107,"minY":89,"maxX":492,"maxY":207}},{"id":"seg-17","color":"#1ff9f1","area":"2.0%","areaPixels":21170,"bbox":{"minX":588,"minY":123,"maxX":1052,"maxY":290}},{"id":"seg-18","color":"#d411a3","area":"2.0%","areaPixels":20982,"bbox":{"minX":37,"minY":662,"maxX":212,"maxY":806}},{"id":"seg-19","color":"#83f425","area":"1.9%","areaPixels":20095,"bbox":{"minX":588,"minY":197,"maxX":991,"maxY":287}},{"id":"seg-20","color":"#0629e0","area":"1.9%","areaPixels":19635,"bbox":{"minX":177,"minY":226,"maxX":286,"maxY":508},"name":"outside"},{"id":"seg-21","color":"#ee442b","area":"1.8%","areaPixels":18270,"bbox":{"minX":780,"minY":541,"maxX":948,"maxY":793}},{"id":"seg-22","color":"#0bda62","area":"1.7%","areaPixels":17987,"bbox":{"minX":608,"minY":539,"maxX":948,"maxY":793}},{"id":"seg-23","color":"#ba1ff9","area":"1.7%","areaPixels":17848,"bbox":{"minX":816,"minY":589,"maxX":946,"maxY":793}},{"id":"seg-24","color":"#d4d411","area":"1.5%","areaPixels":15800,"bbox":{"minX":263,"minY":0,"maxX":814,"maxY":87}},{"id":"seg-25","color":"#25b7f4","area":"1.3%","areaPixels":13699,"bbox":{"minX":922,"minY":720,"maxX":1148,"maxY":850}},{"id":"seg-26","color":"#e00660","area":"1.3%","areaPixels":13656,"bbox":{"minX":184,"minY":586,"maxX":401,"maxY":716}},{"id":"seg-27","color":"#42ee2b","area":"1.3%","areaPixels":13584,"bbox":{"minX":594,"minY":531,"maxX":738,"maxY":717}},{"id":"seg-28","color":"#2f0bda","area":"1.3%","areaPixels":13555,"bbox":{"minX":1019,"minY":721,"maxX":1148,"maxY":849}},{"id":"seg-29","color":"#f9841f","area":"1.3%","areaPixels":13554,"bbox":{"minX":343,"minY":0,"maxX":601,"maxY":93}},{"id":"seg-30","color":"#11d4a4","area":"1.3%","areaPixels":13368,"bbox":{"minX":603,"minY":556,"maxX":716,"maxY":717}},{"id":"seg-31","color":"#f425ea","area":"1.3%","areaPixels":13055,"bbox":{"minX":183,"minY":586,"maxX":595,"maxY":712},"name":"outside"},{"id":"seg-32","color":"#96e006","area":"1.2%","areaPixels":12975,"bbox":{"minX":899,"minY":669,"maxX":1032,"maxY":806}},{"id":"seg-33","color":"#2b73ee","area":"1.1%","areaPixels":10992,"bbox":{"minX":174,"minY":465,"maxX":282,"maxY":594},"name":"outside"},{"id":"seg-34","color":"#da0b1c","area":"1.0%","areaPixels":10530,"bbox":{"minX":281,"minY":207,"maxX":372,"maxY":649}},{"id":"seg-35","color":"#1ff94e","area":"0.9%","areaPixels":9723,"bbox":{"minX":692,"minY":650,"maxX":813,"maxY":749}},{"id":"seg-36","color":"#7411d4","area":"0.8%","areaPixels":8139,"bbox":{"minX":704,"minY":540,"maxX":830,"maxY":735}},{"id":"seg-37","color":"#f4ca25","area":"0.8%","areaPixels":8050,"bbox":{"minX":716,"minY":579,"maxX":830,"maxY":721}},{"id":"seg-38","color":"#06cce0","area":"0.8%","areaPixels":7924,"bbox":{"minX":61,"minY":507,"maxX":184,"maxY":668}},{"id":"seg-39","color":"#ee2ba4","area":"0.8%","areaPixels":7907,"bbox":{"minX":173,"minY":510,"maxX":282,"maxY":594},"name":"outside"},{"id":"seg-40","color":"#4fda0b","area":"0.7%","areaPixels":7814,"bbox":{"minX":93,"minY":516,"maxX":184,"maxY":662}},{"id":"seg-41","color":"#1f27f9","area":"0.7%","areaPixels":7727,"bbox":{"minX":0,"minY":0,"maxX":62,"maxY":194}},{"id":"seg-42","color":"#d44311","area":"0.7%","areaPixels":7705,"bbox":{"minX":177,"minY":814,"maxX":350,"maxY":879}},{"id":"seg-43","color":"#25f496","area":"0.7%","areaPixels":7528,"bbox":{"minX":514,"minY":609,"maxX":613,"maxY":695}},{"id":"seg-44","color":"#bd06e0","area":"0.7%","areaPixels":7092,"bbox":{"minX":175,"minY":197,"maxX":281,"maxY":364}},{"id":"seg-45","color":"#d4ee2b","area":"0.7%","areaPixels":7012,"bbox":{"minX":866,"minY":283,"maxX":958,"maxY":386}},{"id":"seg-46","color":"#0b83da","area":"0.7%","areaPixels":6927,"bbox":{"minX":120,"minY":517,"maxX":183,"maxY":663}},{"id":"seg-47","color":"#f91f5d","area":"0.6%","areaPixels":6488,"bbox":{"minX":175,"minY":197,"maxX":280,"maxY":304}},{"id":"seg-48","color":"#11d412","area":"0.5%","areaPixels":5140,"bbox":{"minX":843,"minY":837,"maxX":1072,"maxY":879}},{"id":"seg-49","color":"#6325f4","area":"0.5%","areaPixels":4933,"bbox":{"minX":361,"minY":809,"maxX":514,"maxY":879}}]},"outside":{"hitmap":{"#d41111":"seg-00","#25f461":"seg-01","#8506e0":"seg-02","#eed52b":"seg-03","#0bb7da":"seg-04","#f91f95":"seg-05","#42d411":"seg-06","#2e25f4":"seg-07","#e04f06":"seg-08","#2beea5":"seg-09","#c90bda":"seg-10","#ccf91f":"seg-11","#1172d4":"seg-12","#f42550":"seg-13","#06e018":"seg-14","#742bee":"seg-15","#da960b":"seg-16","#1ff9f1":"seg-17","#d411a3":"seg-18","#83f425":"seg-19","#0629e0":"seg-20","#ee442b":"seg-21","#0bda62":"seg-22","#ba1ff9":"seg-23","#d4d411":"seg-24","#25b7f4":"seg-25","#e00660":"seg-26","#42ee2b":"seg-27","#2f0bda":"seg-28","#f9841f":"seg-29","#11d4a4":"seg-30","#f425ea":"seg-31","#96e006":"seg-32","#2b73ee":"seg-33","#da0b1c":"seg-34","#1ff94e":"seg-35","#7411d4":"seg-36","#f4ca25":"seg-37","#06cce0":"seg-38","#ee2ba4":"seg-39","#4fda0b":"seg-40","#1f27f9":"seg-41","#d44311":"seg-42","#25f496":"seg-43","#bd06e0":"seg-44","#d4ee2b":"seg-45","#0b83da":"seg-46","#f91f5d":"seg-47","#11d412":"seg-48","#6325f4":"seg-49"},"segments":[{"id":"seg-00","color":"#d41111","area":"43.0%","areaPixels":448433,"bbox":{"minX":0,"minY":0,"maxX":1183,"maxY":733}},{"id":"seg-01","color":"#25f461","area":"42.5%","areaPixels":442394,"bbox":{"minX":0,"minY":0,"maxX":1183,"maxY":489}},{"id":"seg-02","color":"#8506e0","area":"10.2%","areaPixels":106470,"bbox":{"minX":741,"minY":246,"maxX":1183,"maxY":817}},{"id":"seg-03","color":"#eed52b","area":"6.6%","areaPixels":69196,"bbox":{"minX":0,"minY":558,"maxX":1183,"maxY":879}},{"id":"seg-04","color":"#0bb7da","area":"6.4%","areaPixels":66590,"bbox":{"minX":251,"minY":622,"maxX":1183,"maxY":879}},{"id":"seg-05","color":"#f91f95","area":"6.2%","areaPixels":64705,"bbox":{"minX":261,"minY":726,"maxX":1183,"maxY":879}},{"id":"seg-06","color":"#42d411","area":"5.3%","areaPixels":55383,"bbox":{"minX":0,"minY":266,"maxX":401,"maxY":687}},{"id":"seg-07","color":"#2e25f4","area":"4.8%","areaPixels":50282,"bbox":{"minX":616,"minY":382,"maxX":1087,"maxY":754}},{"id":"seg-08","color":"#e04f06","area":"4.5%","areaPixels":46858,"bbox":{"minX":0,"minY":124,"maxX":610,"maxY":335}},{"id":"seg-09","color":"#2beea5","area":"4.5%","areaPixels":46493,"bbox":{"minX":0,"minY":124,"maxX":384,"maxY":334}},{"id":"seg-10","color":"#c90bda","area":"4.4%","areaPixels":46297,"bbox":{"minX":43,"minY":536,"maxX":320,"maxY":785}},{"id":"seg-11","color":"#ccf91f","area":"4.4%","areaPixels":45677,"bbox":{"minX":740,"minY":389,"maxX":1087,"maxY":724}},{"id":"seg-12","color":"#1172d4","area":"3.7%","areaPixels":39042,"bbox":{"minX":663,"minY":28,"maxX":1183,"maxY":333}},{"id":"seg-13","color":"#f42550","area":"3.7%","areaPixels":38737,"bbox":{"minX":889,"minY":28,"maxX":1183,"maxY":332}},{"id":"seg-14","color":"#06e018","area":"3.7%","areaPixels":38717,"bbox":{"minX":889,"minY":28,"maxX":1183,"maxY":231}},{"id":"seg-15","color":"#742bee","area":"2.4%","areaPixels":25360,"bbox":{"minX":391,"minY":171,"maxX":635,"maxY":407}},{"id":"seg-16","color":"#da960b","area":"2.4%","areaPixels":25284,"bbox":{"minX":391,"minY":172,"maxX":623,"maxY":344}},{"id":"seg-17","color":"#1ff9f1","area":"2.0%","areaPixels":21312,"bbox":{"minX":1040,"minY":242,"maxX":1183,"maxY":470}},{"id":"seg-18","color":"#d411a3","area":"1.9%","areaPixels":19293,"bbox":{"minX":187,"minY":176,"maxX":385,"maxY":335}},{"id":"seg-19","color":"#83f425","area":"1.8%","areaPixels":19231,"bbox":{"minX":646,"minY":299,"maxX":999,"maxY":421}},{"id":"seg-20","color":"#0629e0","area":"1.8%","areaPixels":18815,"bbox":{"minX":646,"minY":299,"maxX":998,"maxY":381}},{"id":"seg-21","color":"#ee442b","area":"1.5%","areaPixels":15564,"bbox":{"minX":629,"minY":457,"maxX":857,"maxY":601}},{"id":"seg-22","color":"#0bda62","area":"1.5%","areaPixels":15297,"bbox":{"minX":439,"minY":541,"maxX":655,"maxY":749}},{"id":"seg-23","color":"#ba1ff9","area":"1.5%","areaPixels":15261,"bbox":{"minX":629,"minY":458,"maxX":856,"maxY":740}},{"id":"seg-24","color":"#d4d411","area":"1.4%","areaPixels":14969,"bbox":{"minX":695,"minY":375,"maxX":1075,"maxY":500}},{"id":"seg-25","color":"#25b7f4","area":"1.4%","areaPixels":14310,"bbox":{"minX":563,"minY":565,"maxX":750,"maxY":741}},{"id":"seg-26","color":"#e00660","area":"1.3%","areaPixels":13925,"bbox":{"minX":261,"minY":343,"maxX":650,"maxY":425}},{"id":"seg-27","color":"#42ee2b","area":"1.2%","areaPixels":12003,"bbox":{"minX":352,"minY":554,"maxX":556,"maxY":704}},{"id":"seg-28","color":"#2f0bda","area":"1.1%","areaPixels":11718,"bbox":{"minX":654,"minY":130,"maxX":840,"maxY":225}},{"id":"seg-29","color":"#f9841f","area":"1.0%","areaPixels":10777,"bbox":{"minX":316,"minY":431,"maxX":625,"maxY":521}},{"id":"seg-30","color":"#11d4a4","area":"1.0%","areaPixels":10275,"bbox":{"minX":320,"minY":396,"maxX":937,"maxY":503}},{"id":"seg-31","color":"#f425ea","area":"0.9%","areaPixels":9781,"bbox":{"minX":320,"minY":436,"maxX":710,"maxY":503}},{"id":"seg-32","color":"#96e006","area":"0.6%","areaPixels":6545,"bbox":{"minX":0,"minY":403,"maxX":85,"maxY":507}},{"id":"seg-33","color":"#2b73ee","area":"0.6%","areaPixels":5926,"bbox":{"minX":404,"minY":447,"maxX":657,"maxY":500}},{"id":"seg-34","color":"#da0b1c","area":"0.5%","areaPixels":5073,"bbox":{"minX":555,"minY":465,"maxX":853,"maxY":536}},{"id":"seg-35","color":"#1ff94e","area":"0.4%","areaPixels":4246,"bbox":{"minX":442,"minY":365,"maxX":573,"maxY":422}},{"id":"seg-36","color":"#7411d4","area":"0.4%","areaPixels":4172,"bbox":{"minX":292,"minY":790,"maxX":373,"maxY":859}},{"id":"seg-37","color":"#f4ca25","area":"0.4%","areaPixels":4145,"bbox":{"minX":167,"minY":69,"maxX":302,"maxY":113}},{"id":"seg-38","color":"#06cce0","area":"0.4%","areaPixels":3949,"bbox":{"minX":664,"minY":385,"maxX":814,"maxY":425}},{"id":"seg-39","color":"#ee2ba4","area":"0.3%","areaPixels":3608,"bbox":{"minX":873,"minY":210,"maxX":1004,"maxY":246}},{"id":"seg-40","color":"#4fda0b","area":"0.3%","areaPixels":3472,"bbox":{"minX":203,"minY":493,"maxX":292,"maxY":556}},{"id":"seg-41","color":"#1f27f9","area":"0.3%","areaPixels":3412,"bbox":{"minX":354,"minY":509,"maxX":492,"maxY":573}},{"id":"seg-42","color":"#d44311","area":"0.3%","areaPixels":3031,"bbox":{"minX":0,"minY":838,"maxX":131,"maxY":879}},{"id":"seg-43","color":"#25f496","area":"0.3%","areaPixels":2956,"bbox":{"minX":998,"minY":275,"maxX":1098,"maxY":335}},{"id":"seg-44","color":"#bd06e0","area":"0.3%","areaPixels":2684,"bbox":{"minX":0,"minY":853,"maxX":131,"maxY":879}},{"id":"seg-45","color":"#d4ee2b","area":"0.2%","areaPixels":2601,"bbox":{"minX":281,"minY":604,"maxX":334,"maxY":686}},{"id":"seg-46","color":"#0b83da","area":"0.1%","areaPixels":1209,"bbox":{"minX":590,"minY":366,"maxX":655,"maxY":393}},{"id":"seg-47","color":"#f91f5d","area":"0.1%","areaPixels":1088,"bbox":{"minX":726,"minY":385,"maxX":811,"maxY":410}},{"id":"seg-48","color":"#11d412","area":"0.1%","areaPixels":948,"bbox":{"minX":588,"minY":284,"maxX":639,"maxY":317}},{"id":"seg-49","color":"#6325f4","area":"0.1%","areaPixels":612,"bbox":{"minX":931,"minY":275,"maxX":988,"maxY":290}}]}}};
+window.__VIEWER_MANIFEST__ = {"hitmapB64":"a7a301b96881a494","hitmapRawB64":"001bc6648fdb17d4","layers.original":"87ec8280b4eb067f","layers.flat":"a3741fff78c199cd","layers.colormap":"64ae01d41f13fb55","layers.overlay":"cb6538e7e7595fae","layers.depth":"0985f0a4ba027041","layers.blurred":"e3bf1cbe9b48740e","videos.door-0-60fps.mp4":"a842a8c1e972c0f7","videos.door-0-60fps-flow.mp4":"4a5b787c457eab15","videos.door-1-60fps.mp4":"7eb5621569005fbf","videos.door-1-60fps-flow.mp4":"c5f634489956b65e","videos.go-outside-60fps.mp4":"6388cf5d03c41132","videos.go-outside-60fps-flow.mp4":"b0de37cb606dfb77","stateData.open.hitmapRawB64":"7f30f4b28d0348e6","stateData.open.originalB64":"8908f0668e199fbf","stateData.open.colormapB64":"1580653c677e264c","stateData.open.overlayB64":"00b2e9c26dfd4766","stateData.open.flatB64":"4752578e45262b2a","stateData.open.depthB64":"bd203583f184f731","stateData.open.blurredB64":"16f43aa4a07d8b1c","stateData.closed.hitmapRawB64":"9a685a61a626f175","stateData.closed.originalB64":"67a00bacfeb03ab5","stateData.closed.colormapB64":"fb8336fa7b594857","stateData.closed.overlayB64":"97e4612f42956dc5","stateData.closed.flatB64":"deed2d8b5d761ce0","stateData.closed.depthB64":"8b2de8547ea4c582","stateData.closed.blurredB64":"eb891ca4bd9e1593","stateData.default.hitmapRawB64":"001bc6648fdb17d4","stateData.default.originalB64":"87ec8280b4eb067f","stateData.default.colormapB64":"64ae01d41f13fb55","stateData.default.overlayB64":"cb6538e7e7595fae","stateData.default.flatB64":"a3741fff78c199cd","stateData.default.depthB64":"1c407359fe514e49","stateData.default.blurredB64":"e3bf1cbe9b48740e","stateData.outside.hitmapRawB64":"e69a4a53ed74243f","stateData.outside.originalB64":"b180d474e1fbb666","stateData.outside.colormapB64":"b617e2821fbf1b90","stateData.outside.overlayB64":"9f9f206577bbe336","stateData.outside.flatB64":"143353741ac68a97","stateData.outside.depthB64":"2ef67b684eec1126","stateData.outside.blurredB64":"e74168055058e59b"};</script>
+<script type="text/plain" id="client-code">// ── Constants ────────────────────────────────────────────────
+const ALPHA_THRESHOLD = 128;
+const HIGHLIGHT_ALPHA = 90;
+const TOOLTIP_OFFSET = 16;
+const TOOLTIP_OVERFLOW_W = 200;
+const TOOLTIP_OVERFLOW_H = 100;
+const DOF_BLUR_MULT = 1.8;
+const DOF_BLUR_MAX = 0.7;
+const CSS_BLUR_PX = 14;
+
+// ── Injected data ────────────────────────────────────────────
+const D = window.__VIEWER_DATA__;
+
+// ── Mutable state (swapped on video transitions) ────────────
+let HITMAP = D.hitmap;
+let SEGMENTS = D.segments;
+let SEG_BY_ID = {};
+let COLOR_BY_ID = {};
+let SEG_TO_NAME = {};
+let NAME_TO_SEGS = {};
+
+function rebuildLookups() {
+  SEG_BY_ID = {};
+  COLOR_BY_ID = {};
+  SEG_TO_NAME = {};
+  NAME_TO_SEGS = {};
+  SEGMENTS.forEach(s => {
+    SEG_BY_ID[s.id] = s;
+    if (s.name) {
+      SEG_TO_NAME[s.id] = s.name;
+      if (!NAME_TO_SEGS[s.name]) NAME_TO_SEGS[s.name] = [];
+      NAME_TO_SEGS[s.name].push(s.id);
+    }
+  });
+  Object.entries(HITMAP).forEach(([color, id]) => COLOR_BY_ID[id] = color);
+}
+rebuildLookups();
+
+// ── Layers ───────────────────────────────────────────────────
+const LAYERS = { '1': D.layers.original };
+if (D.layers.flat) LAYERS['2'] = D.layers.flat;
+if (D.layers.colormap) LAYERS['3'] = D.layers.colormap;
+if (D.layers.overlay) LAYERS['4'] = D.layers.overlay;
+if (D.layers.depth) LAYERS['5'] = D.layers.depth;
+const DEFAULT_LAYERS = Object.assign({}, LAYERS);
+let currentLayerKey = '1';
+
+function switchLayer(key) {
+  if (!LAYERS[key]) return;
+  currentLayerKey = key;
+  document.getElementById('original').src = LAYERS[key];
+  document.querySelectorAll('.layer-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.layer === key);
+  });
+}
+
+
+function swapLayersForState(stateId) {
+  const data = stateId ? STATE_DATA[stateId] : null;
+  if (data) {
+    if (data.originalB64) LAYERS['1'] = data.originalB64;
+    if (data.flatB64) LAYERS['2'] = data.flatB64;
+    if (data.colormapB64) LAYERS['3'] = data.colormapB64;
+    if (data.overlayB64) LAYERS['4'] = data.overlayB64;
+    if (data.depthB64) LAYERS['5'] = data.depthB64;
+  } else {
+    Object.assign(LAYERS, DEFAULT_LAYERS);
+  }
+  if (currentLayerKey !== '1') switchLayer(currentLayerKey);
+}
+
+// ── Layer bar (built dynamically) ────────────────────────────
+function buildLayerBar() {
+  const bar = document.getElementById('layer-bar');
+  const defs = [
+    { key: '1', label: 'Original', data: D.layers.original },
+    { key: '2', label: 'Flattened', data: D.layers.flat },
+    { key: '3', label: 'Colormap', data: D.layers.colormap },
+    { key: '4', label: 'Overlay', data: D.layers.overlay },
+    { key: '5', label: 'Depth', data: D.layers.depth },
+  ];
+  defs.forEach(({ key, label, data }) => {
+    if (!data) return;
+    const btn = document.createElement('button');
+    btn.className = 'layer-btn' + (key === '1' ? ' active' : '');
+    btn.dataset.layer = key;
+    btn.innerHTML = '<kbd>' + key + '</kbd>' + label;
+    btn.addEventListener('click', () => switchLayer(key));
+    bar.appendChild(btn);
+  });
+  if (D.layers.depth) {
+    const btn = document.createElement('button');
+    btn.className = 'layer-btn';
+    btn.id = 'dof-toggle';
+    btn.innerHTML = '<kbd>D</kbd>DOF';
+    btn.addEventListener('click', toggleDOF);
+    bar.appendChild(btn);
+
+    const btn3d = document.createElement('button');
+    btn3d.className = 'layer-btn';
+    btn3d.id = 'reproj-toggle';
+    btn3d.innerHTML = '<kbd>R</kbd>3D';
+    btn3d.addEventListener('click', toggleReprojMode);
+    bar.appendChild(btn3d);
+  }
+  const cleanBtn = document.createElement('button');
+  cleanBtn.className = 'layer-btn';
+  cleanBtn.id = 'clean-toggle';
+  cleanBtn.innerHTML = '<kbd>C</kbd>Clean';
+  cleanBtn.addEventListener('click', toggleClean);
+  bar.appendChild(cleanBtn);
+}
+
+function toggleFullscreen() {
+  const isFs = document.body.classList.toggle('fullscreen');
+  if (isFs && !document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else if (!isFs && document.fullscreenElement) {
+    document.exitFullscreen?.().catch(() => {});
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key >= '1' && e.key <= '5') switchLayer(e.key);
+  if (e.key === 'd' || e.key === 'D') toggleDOF();
+  if (e.key === 'c' || e.key === 'C') toggleClean();
+  if (e.key === 'r' || e.key === 'R') toggleReprojMode();
+  if ((e.key === 'f' || e.key === 'F') && !reprojMode) toggleFullscreen();
+  if (e.key === 'Escape' && document.body.classList.contains('fullscreen')) toggleFullscreen();
+  if (reprojMode) {
+    if (e.key === 'ArrowLeft')  snapToFace(CUBE_FACES[2]); // Left
+    if (e.key === 'ArrowRight') snapToFace(CUBE_FACES[1]); // Right
+    if (e.key === 'ArrowUp')    snapToFace(CUBE_FACES[4]); // Up
+    if (e.key === 'ArrowDown')  snapToFace(CUBE_FACES[5]); // Down
+    if (e.key === 'f' || e.key === 'F') snapToFace(CUBE_FACES[0]); // Front
+    if (e.key === 'b' || e.key === 'B') snapToFace(CUBE_FACES[3]); // Back
+  }
+});
+
+// ── Per-state segmentation data ──────────────────────────────
+const STATE_DATA = D.stateData || {};
+
+// ── Raw pixel decode (synchronous — no async image loading) ──
+const DEFAULT_HITMAP_RAW = D.hitmapRawB64;
+
+function decodeRawHitmap(rawB64) {
+  const binStr = atob(rawB64);
+  const bytes = new Uint8ClampedArray(binStr.length);
+  for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+  return new ImageData(bytes, imgW, imgH);
+}
+
+function swapSegmentationState(stateId) {
+  const data = STATE_DATA[stateId];
+  if (!data) return;
+
+  if (data.hitmapRawB64) {
+    hitmapData = decodeRawHitmap(data.hitmapRawB64);
+  }
+
+  HITMAP = data.hitmap;
+  SEGMENTS = data.segments;
+  rebuildLookups();
+  Object.keys(maskCache).forEach(k => delete maskCache[k]);
+
+  document.getElementById('seg-list').innerHTML = '';
+  buildSidebar();
+  rebuildActionTriggers();
+}
+
+function restoreDefaultState() {
+  hitmapData = decodeRawHitmap(DEFAULT_HITMAP_RAW);
+
+  HITMAP = structuredClone(D.hitmap);
+  SEGMENTS = structuredClone(D.segments);
+  rebuildLookups();
+  Object.keys(maskCache).forEach(k => delete maskCache[k]);
+
+  document.getElementById('seg-list').innerHTML = '';
+  buildSidebar();
+  rebuildActionTriggers();
+}
+
+// ── DOF constants ────────────────────────────────────────────
+const DEPTH_B64 = D.layers.depth || null;
+const BLURRED_B64 = D.layers.blurred || null;
+
+// ── Canvas setup ─────────────────────────────────────────────
+const img = document.getElementById('original');
+const highlightCanvas = document.getElementById('highlight');
+const dofCanvas = document.getElementById('dof-canvas');
+const hitmapCanvas = document.getElementById('hitmap-canvas');
+const tooltip = document.getElementById('tooltip');
+const container = document.getElementById('container');
+
+let hitmapCtx, hitmapData;
+let highlightCtx, dofCtx;
+let imgW, imgH;
+let currentSegId = null;
+const maskCache = {};
+
+let viewerReady = false;
+function initViewer() {
+  if (viewerReady) return;
+  imgW = img.naturalWidth;
+  imgH = img.naturalHeight;
+  if (!imgW) return;
+  viewerReady = true;
+
+  hitmapCanvas.width = imgW;
+  hitmapCanvas.height = imgH;
+  hitmapCtx = hitmapCanvas.getContext('2d', { willReadFrequently: true });
+
+  const hitmapImg = new Image();
+  hitmapImg.onload = () => {
+    hitmapCtx.drawImage(hitmapImg, 0, 0);
+    hitmapData = hitmapCtx.getImageData(0, 0, imgW, imgH);
+  };
+  hitmapImg.src = D.hitmapB64;
+
+  highlightCanvas.width = imgW;
+  highlightCanvas.height = imgH;
+  highlightCtx = highlightCanvas.getContext('2d');
+
+  dofCanvas.width = imgW;
+  dofCanvas.height = imgH;
+  dofCtx = dofCanvas.getContext('2d');
+
+  buildLayerBar();
+  buildSidebar();
+  initDOF();
+  initBokehDOF();
+}
+
+img.src = D.layers.original;
+img.onload = initViewer;
+if (img.complete && img.naturalWidth) initViewer();
+
+// ── Helpers ──────────────────────────────────────────────────
+function rgbToHex(r, g, b) {
+  return '#' + [r, g, b].map(c => c.toString(16).padStart(2, '0')).join('');
+}
+function hexToRgb(hex) {
+  return [parseInt(hex.slice(1,3),16), parseInt(hex.slice(3,5),16), parseInt(hex.slice(5,7),16)];
+}
+
+function getSegAtPixel(x, y) {
+  if (!hitmapData) return null;
+  const i = (y * imgW + x) * 4;
+  if (hitmapData.data[i + 3] < ALPHA_THRESHOLD) return null;
+  const hex = rgbToHex(hitmapData.data[i], hitmapData.data[i+1], hitmapData.data[i+2]);
+  return HITMAP[hex] || null;
+}
+
+function buildMask(displayId) {
+  if (maskCache[displayId]) return maskCache[displayId];
+  const segIds = NAME_TO_SEGS[displayId] || [displayId];
+  const colors = segIds.map(id => COLOR_BY_ID[id]).filter(Boolean);
+  if (colors.length === 0) return null;
+  const rgbs = colors.map(c => hexToRgb(c));
+  const mask = highlightCtx.createImageData(imgW, imgH);
+  for (let i = 0; i < hitmapData.data.length; i += 4) {
+    if (hitmapData.data[i+3] > ALPHA_THRESHOLD) {
+      for (const [tr, tg, tb] of rgbs) {
+        if (hitmapData.data[i] === tr && hitmapData.data[i+1] === tg && hitmapData.data[i+2] === tb) {
+          mask.data[i] = tr; mask.data[i+1] = tg; mask.data[i+2] = tb; mask.data[i+3] = HIGHLIGHT_ALPHA;
+          break;
+        }
+      }
+    }
+  }
+  maskCache[displayId] = mask;
+  return mask;
+}
+
+function drawHighlight(displayId) {
+  if (!highlightCtx) return;
+  highlightCtx.clearRect(0, 0, imgW, imgH);
+  if (!displayId) return;
+  const mask = buildMask(displayId);
+  if (mask) highlightCtx.putImageData(mask, 0, 0);
+  const segIds = NAME_TO_SEGS[displayId] || [displayId];
+  let minX = Infinity, minY = Infinity, maxX = 0, maxY = 0;
+  for (const id of segIds) {
+    const seg = SEG_BY_ID[id];
+    if (seg && seg.bbox) {
+      minX = Math.min(minX, seg.bbox.minX);
+      minY = Math.min(minY, seg.bbox.minY);
+      maxX = Math.max(maxX, seg.bbox.maxX);
+      maxY = Math.max(maxY, seg.bbox.maxY);
+    }
+  }
+  if (minX < Infinity) {
+    highlightCtx.strokeStyle = COLOR_BY_ID[segIds[0]] || '#fff';
+    highlightCtx.lineWidth = 2;
+    highlightCtx.strokeRect(minX, minY, maxX - minX, maxY - minY);
+  }
+}
+
+function showTooltip(displayId, mouseX, mouseY) {
+  const segIds = NAME_TO_SEGS[displayId] || [displayId];
+  const seg = SEG_BY_ID[segIds[0]];
+  const color = COLOR_BY_ID[segIds[0]] || '#fff';
+  tooltip.querySelector('.swatch').style.background = color;
+  tooltip.querySelector('.name').textContent = displayId;
+  let detail = '';
+  if (seg) {
+    detail += 'Area: ' + seg.area + '\n';
+    if (seg.bbox) detail += 'Bbox: (' + seg.bbox.minX + ',' + seg.bbox.minY + ') -> (' + seg.bbox.maxX + ',' + seg.bbox.maxY + ')';
+  }
+  tooltip.querySelector('.detail').textContent = detail;
+  tooltip.style.display = 'block';
+  let tx = mouseX + TOOLTIP_OFFSET, ty = mouseY + TOOLTIP_OFFSET;
+  if (tx + TOOLTIP_OVERFLOW_W > window.innerWidth) tx = mouseX - TOOLTIP_OVERFLOW_W;
+  if (ty + TOOLTIP_OVERFLOW_H > window.innerHeight) ty = mouseY - TOOLTIP_OVERFLOW_H;
+  tooltip.style.left = tx + 'px';
+  tooltip.style.top = ty + 'px';
+}
+
+// ── DOF (Depth of Field) ─────────────────────────────────────
+let dofMode = 'off'; // 'off' | 'bokeh' | 'blur'
+let depthData = null;
+let currentFocusZone = -1;
+const DOF_ZONES = 10;
+let dofComposites = {};
+let originalPixels = null;
+let blurredPixels = null;
+let lastMousePx = -1, lastMousePy = -1;
+
+// ── WebGPU Bokeh state ──────────────────────────────────────
+let gpuDevice = null;
+let gpuComputePipeline = null;
+let gpuRenderPipeline = null;
+let gpuOriginalTex = null;
+let gpuDepthTex = null;
+let gpuOutputTex = null;
+let gpuUniformBuf = null;
+let gpuComputeBindGroup = null;
+let gpuRenderBindGroup = null;
+let gpuCanvas = null;
+let gpuCtx = null;
+let bokehAvailable = false;
+let bokehTexturesReady = false;
+let targetBokehDepth = -1;
+let currentBokehDepth = -1;
+let bokehAnimating = false;
+let lastBokehTime = 0;
+const BOKEH_SMOOTH_SPEED = 2.5; // exp decay — ~95% in 1.2s, ~99% in 2s
+const BOKEH_EPSILON = 0.002;
+
+// ── Video DOF transition state ─���────────────────────────────
+let videoDofFading = false;       // true during DOF fade-out on video
+let videoDofStrength = 1.0;       // 1.0 → 0.0 over fade duration
+let videoDofStartTime = 0;
+let videoFlowEl = null;           // hidden <video> for flow
+const VIDEO_DOF_FADE_DURATION = 5.0;
+
+// Video END transition — deferred DOF fade-in
+let pendingDofFadeIn = false;
+let dofFadeInProgress = false;
+let dofFadeInStrength = 0.0;
+let dofFadeInStartTime = 0;
+const DOF_FADE_IN_DURATION = 5.0;
+
+// Warp GPU resources (ping-pong for accumulated flow)
+let gpuFlowTex = null;
+let gpuWarpedDepthTex = [null, null]; // ping-pong pair
+let gpuWarpComputePipeline = null;
+let gpuWarpBindGroup = [null, null];  // [0]: reads tex[0]→writes tex[1], [1]: reads tex[1]→writes tex[0]
+let gpuWarpUniformBuf = null;
+let gpuComputeBindGroupWarped = [null, null]; // bokeh bind groups for each warped tex
+let warpPingPong = 0; // current READ index (0 or 1)
+
+// ── Depth Reprojection 3D state ──────────────────────────────
+let reprojMode = false;
+let reprojPipeline, reprojVertexBuf, reprojIndexBuf, reprojUniformBuf;
+let reprojBindGroup, reprojDepthStencilTex;
+let reprojIndexCount = 0;
+let reprojYaw = 0, reprojPitch = 0;
+let reprojFov = 60 * Math.PI / 180;
+let reprojDragging = false;
+let reprojLastX = 0, reprojLastY = 0;
+let reprojFaceLabel = null;
+let reprojListenersAttached = false;
+const CUBE_FACES = [
+  { name: 'Front', yaw: 0, pitch: 0 },
+  { name: 'Right', yaw: -Math.PI / 2, pitch: 0 },
+  { name: 'Left',  yaw: Math.PI / 2, pitch: 0 },
+  { name: 'Back',  yaw: Math.PI, pitch: 0 },
+  { name: 'Up',    yaw: 0, pitch: -Math.PI / 2 },
+  { name: 'Down',  yaw: 0, pitch: Math.PI / 2 },
+];
+
+const BOKEH_WGSL = `
+struct Params { focusDepth: f32, width: u32, height: u32, maxCoC: f32, highlightPow: f32, cocMult: f32, dofStrength: f32, pad: f32 }
+@group(0) @binding(0) var originalTex: texture_2d<f32>;
+@group(0) @binding(1) var depthTex: texture_2d<f32>;
+@group(0) @binding(2) var outputTex: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var<uniform> params: Params;
+const GOLDEN_ANGLE: f32 = 2.39996323;
+const NUM_SAMPLES: u32 = 64u;
+const HIGHLIGHT_THRESHOLD: f32 = 0.6;
+fn computeCoC(depth: f32) -> f32 { return clamp(abs(depth - params.focusDepth) * params.cocMult, 0.0, params.maxCoC) * params.dofStrength; }
+fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x; let y = gid.y;
+  if (x >= params.width || y >= params.height) { return; }
+  let coord = vec2i(i32(x), i32(y));
+  let depth = textureLoad(depthTex, coord, 0).r;
+  let coc = computeCoC(depth);
+  if (coc < 0.5) { textureStore(outputTex, coord, textureLoad(originalTex, coord, 0)); return; }
+  var colorSum = vec3f(0.0); var weightSum: f32 = 0.0;
+  for (var i = 0u; i < NUM_SAMPLES; i++) {
+    let fi = f32(i);
+    let r = sqrt(fi / f32(NUM_SAMPLES)) * coc;
+    let theta = fi * GOLDEN_ANGLE;
+    let offset = vec2f(cos(theta), sin(theta)) * r;
+    let sx = clamp(i32(f32(x) + offset.x), 0, i32(params.width) - 1);
+    let sy = clamp(i32(f32(y) + offset.y), 0, i32(params.height) - 1);
+    let sc = vec2i(sx, sy);
+    let sd = textureLoad(depthTex, sc, 0).r;
+    let sCoc = computeCoC(sd);
+    let dist = length(offset);
+    if (sCoc < dist * 0.8 && dist > 1.0) { continue; }
+    let col = textureLoad(originalTex, sc, 0).rgb;
+    let l = lum(col);
+    var w: f32 = 1.0;
+    if (l > HIGHLIGHT_THRESHOLD) { w = pow(l / HIGHLIGHT_THRESHOLD, params.highlightPow); }
+    colorSum += col * w; weightSum += w;
+  }
+  if (weightSum > 0.0) { textureStore(outputTex, coord, vec4f(colorSum / weightSum, 1.0)); }
+  else { textureStore(outputTex, coord, textureLoad(originalTex, coord, 0)); }
+}
+`;
+
+const BLIT_WGSL = `
+struct VSOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f }
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> VSOut {
+  var pos = array<vec2f, 3>(vec2f(-1, -1), vec2f(3, -1), vec2f(-1, 3));
+  var uv = array<vec2f, 3>(vec2f(0, 1), vec2f(2, 1), vec2f(0, -1));
+  var out: VSOut; out.pos = vec4f(pos[vi], 0, 1); out.uv = uv[vi]; return out;
+}
+@group(0) @binding(0) var tex: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@fragment fn fs(in: VSOut) -> @location(0) vec4f { return textureSample(tex, samp, in.uv); }
+`;
+
+const WARP_WGSL = `
+struct WarpParams { width: u32, height: u32, pad0: u32, pad1: u32 }
+@group(0) @binding(0) var depthIn: texture_2d<f32>;
+@group(0) @binding(1) var flowTex: texture_2d<f32>;
+@group(0) @binding(2) var depthOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var<uniform> wp: WarpParams;
+const FLOW_SCALE: f32 = 4.0;
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) gid: vec3u) {
+  let x = gid.x; let y = gid.y;
+  if (x >= wp.width || y >= wp.height) { return; }
+  let coord = vec2i(i32(x), i32(y));
+  let flow = textureLoad(flowTex, coord, 0);
+  let dx = (flow.r - 0.502) * 255.0 / FLOW_SCALE;
+  let dy = (flow.g - 0.502) * 255.0 / FLOW_SCALE;
+  let sx = clamp(i32(f32(x) - dx), 0, i32(wp.width) - 1);
+  let sy = clamp(i32(f32(y) - dy), 0, i32(wp.height) - 1);
+  textureStore(depthOut, coord, textureLoad(depthIn, vec2i(sx, sy), 0));
+}
+`;
+
+const REPROJ_WGSL = `
+struct Uniforms {
+  viewProj: mat4x4<f32>,
+  tanHalfFov: f32,
+  aspect: f32,
+  depthScale: f32,
+  nearPlane: f32,
+  width: f32,
+  height: f32,
+  pad0: f32,
+  pad1: f32,
+}
+
+struct VSOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var colorTex: texture_2d<f32>;
+@group(0) @binding(2) var depthTex: texture_2d<f32>;
+@group(0) @binding(3) var samp: sampler;
+
+@vertex fn vs(@location(0) gridPos: vec2<u32>) -> VSOut {
+  let fx = f32(gridPos.x);
+  let fy = f32(gridPos.y);
+  let uv = vec2<f32>((fx + 0.5) / u.width, (fy + 0.5) / u.height);
+
+  let d = textureLoad(depthTex, vec2<i32>(gridPos), 0).r;
+  let z = u.nearPlane + d * u.depthScale;
+
+  let ndcX = uv.x * 2.0 - 1.0;
+  let ndcY = 1.0 - uv.y * 2.0;
+
+  let worldPos = vec3<f32>(
+    ndcX * u.tanHalfFov * u.aspect * z,
+    ndcY * u.tanHalfFov * z,
+    -z
+  );
+
+  var out: VSOut;
+  out.pos = u.viewProj * vec4<f32>(worldPos, 1.0);
+  out.uv = uv;
+  return out;
+}
+
+@fragment fn fs(in: VSOut) -> @location(0) vec4<f32> {
+  return textureSample(colorTex, samp, in.uv);
+}
+`;
+
+function initDOF() {
+  if (!DEPTH_B64 || !BLURRED_B64) return;
+
+  const depthImg = new Image();
+  depthImg.onload = () => {
+    const c = document.createElement('canvas');
+    c.width = imgW; c.height = imgH;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(depthImg, 0, 0, imgW, imgH);
+    const d = ctx.getImageData(0, 0, imgW, imgH);
+    depthData = new Uint8Array(imgW * imgH);
+    for (let i = 0; i < imgW * imgH; i++) depthData[i] = d.data[i * 4];
+
+    const origImg = new Image();
+    origImg.onload = () => {
+      const oc = document.createElement('canvas');
+      oc.width = imgW; oc.height = imgH;
+      const octx = oc.getContext('2d');
+      octx.drawImage(origImg, 0, 0, imgW, imgH);
+      originalPixels = octx.getImageData(0, 0, imgW, imgH);
+
+      const blurImg = new Image();
+      blurImg.onload = () => {
+        const bc = document.createElement('canvas');
+        bc.width = imgW; bc.height = imgH;
+        const bctx = bc.getContext('2d');
+        bctx.drawImage(blurImg, 0, 0, imgW, imgH);
+        blurredPixels = bctx.getImageData(0, 0, imgW, imgH);
+        precomputeDOF();
+      };
+      blurImg.src = BLURRED_B64;
+    };
+    origImg.src = LAYERS['1'];
+  };
+  depthImg.src = DEPTH_B64;
+}
+
+function precomputeDOF() {
+  if (!depthData || !originalPixels || !blurredPixels) return;
+  const od = originalPixels.data;
+  const bd = blurredPixels.data;
+  const zoneSize = 256 / DOF_ZONES;
+  dofComposites = {};
+
+  for (let fz = 0; fz < DOF_ZONES; fz++) {
+    const focusDepth = (fz + 0.5) * zoneSize;
+    const composite = new ImageData(imgW, imgH);
+    const out = composite.data;
+    for (let i = 0; i < imgW * imgH; i++) {
+      const dist = Math.abs(depthData[i] - focusDepth) / 255;
+      let blur = Math.min(dist * DOF_BLUR_MULT, DOF_BLUR_MAX);
+      blur = blur * blur;
+      const pi = i * 4;
+      out[pi]     = Math.round(od[pi]     * (1 - blur) + bd[pi]     * blur);
+      out[pi + 1] = Math.round(od[pi + 1] * (1 - blur) + bd[pi + 1] * blur);
+      out[pi + 2] = Math.round(od[pi + 2] * (1 - blur) + bd[pi + 2] * blur);
+      out[pi + 3] = 255;
+    }
+    dofComposites[fz] = composite;
+  }
+  // Enable blur DOF by default if bokeh is not available
+  if (dofMode === 'off' && !bokehAvailable) {
+    dofMode = 'blur';
+    updateDOFButton();
+    if (lastMousePx >= 0) applyBlurDOF(lastMousePx, lastMousePy);
+  }
+}
+
+async function uploadImageToGPU(src, texture) {
+  const im = new Image();
+  im.src = src;
+  await im.decode();
+  // Resize to texture dimensions — video frames may differ from original image size
+  const bm = await createImageBitmap(im, { resizeWidth: imgW, resizeHeight: imgH, resizeQuality: 'high' });
+  gpuDevice.queue.copyExternalImageToTexture({ source: bm }, { texture }, [imgW, imgH]);
+  bm.close();
+}
+
+async function initBokehDOF() {
+  if (!DEPTH_B64) return;
+  try {
+    if (!navigator.gpu) throw new Error('No WebGPU');
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) throw new Error('No adapter');
+    gpuDevice = await adapter.requestDevice();
+
+    gpuCanvas = document.createElement('canvas');
+    gpuCanvas.width = imgW;
+    gpuCanvas.height = imgH;
+    gpuCanvas.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;display:none;';
+    container.insertBefore(gpuCanvas, dofCanvas);
+
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    gpuCtx = gpuCanvas.getContext('webgpu');
+    gpuCtx.configure({ device: gpuDevice, format, alphaMode: 'premultiplied' });
+
+    gpuOriginalTex = gpuDevice.createTexture({
+      size: [imgW, imgH], format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    gpuDepthTex = gpuDevice.createTexture({
+      size: [imgW, imgH], format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    gpuOutputTex = gpuDevice.createTexture({
+      size: [imgW, imgH], format: 'rgba8unorm',
+      usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    gpuUniformBuf = gpuDevice.createBuffer({
+      size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    const computeModule = gpuDevice.createShaderModule({ code: BOKEH_WGSL });
+    gpuComputePipeline = gpuDevice.createComputePipeline({
+      layout: 'auto', compute: { module: computeModule, entryPoint: 'main' },
+    });
+
+    const renderModule = gpuDevice.createShaderModule({ code: BLIT_WGSL });
+    gpuRenderPipeline = gpuDevice.createRenderPipeline({
+      layout: 'auto',
+      vertex: { module: renderModule, entryPoint: 'vs' },
+      fragment: { module: renderModule, entryPoint: 'fs', targets: [{ format }] },
+      primitive: { topology: 'triangle-list' },
+    });
+
+    await uploadImageToGPU(LAYERS['1'], gpuOriginalTex);
+    await uploadImageToGPU(DEPTH_B64, gpuDepthTex);
+    bokehTexturesReady = true;
+
+    gpuComputeBindGroup = gpuDevice.createBindGroup({
+      layout: gpuComputePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: gpuOriginalTex.createView() },
+        { binding: 1, resource: gpuDepthTex.createView() },
+        { binding: 2, resource: gpuOutputTex.createView() },
+        { binding: 3, resource: { buffer: gpuUniformBuf } },
+      ],
+    });
+    const sampler = gpuDevice.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+    gpuRenderBindGroup = gpuDevice.createBindGroup({
+      layout: gpuRenderPipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: gpuOutputTex.createView() },
+        { binding: 1, resource: sampler },
+      ],
+    });
+
+    // Warp resources for flow-based depth warping during video
+    gpuFlowTex = gpuDevice.createTexture({
+      size: [imgW, imgH], format: 'rgba8unorm',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    // Ping-pong warped depth textures — need COPY_DST to seed from original
+    for (let i = 0; i < 2; i++) {
+      gpuWarpedDepthTex[i] = gpuDevice.createTexture({
+        size: [imgW, imgH], format: 'rgba8unorm',
+        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC,
+      });
+    }
+    gpuWarpUniformBuf = gpuDevice.createBuffer({
+      size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const warpModule = gpuDevice.createShaderModule({ code: WARP_WGSL });
+    gpuWarpComputePipeline = gpuDevice.createComputePipeline({
+      layout: 'auto', compute: { module: warpModule, entryPoint: 'main' },
+    });
+    // Bind group [i] reads from tex[i], writes to tex[1-i]
+    for (let i = 0; i < 2; i++) {
+      gpuWarpBindGroup[i] = gpuDevice.createBindGroup({
+        layout: gpuWarpComputePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: gpuWarpedDepthTex[i].createView() },
+          { binding: 1, resource: gpuFlowTex.createView() },
+          { binding: 2, resource: gpuWarpedDepthTex[1 - i].createView() },
+          { binding: 3, resource: { buffer: gpuWarpUniformBuf } },
+        ],
+      });
+      gpuComputeBindGroupWarped[i] = gpuDevice.createBindGroup({
+        layout: gpuComputePipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: gpuOriginalTex.createView() },
+          { binding: 1, resource: gpuWarpedDepthTex[i].createView() }, // after warp+flip, warpPingPong = index of latest output
+          { binding: 2, resource: gpuOutputTex.createView() },
+          { binding: 3, resource: { buffer: gpuUniformBuf } },
+        ],
+      });
+    }
+
+    // Hidden video element for flow playback
+    videoFlowEl = document.createElement('video');
+    videoFlowEl.style.display = 'none';
+    videoFlowEl.playsInline = true;
+    videoFlowEl.muted = true;
+    document.body.appendChild(videoFlowEl);
+
+    bokehAvailable = true;
+    dofMode = 'bokeh';
+    updateDOFButton();
+    if (lastMousePx >= 0) applyBokehDOF(lastMousePx, lastMousePy);
+  } catch (e) {
+    console.warn('WebGPU bokeh unavailable:', e.message);
+  }
+}
+
+function applyBokehDOF(px, py) {
+  if (!bokehAvailable || !gpuDevice || !depthData || !bokehTexturesReady) return;
+  targetBokehDepth = depthData[py * imgW + px] / 255.0;
+
+  // First activation — snap to target immediately
+  if (currentBokehDepth < 0) currentBokehDepth = targetBokehDepth;
+
+  if (!bokehAnimating) {
+    bokehAnimating = true;
+    lastBokehTime = performance.now();
+    requestAnimationFrame(bokehAnimFrame);
+  }
+  // Canvas visibility is set in bokehAnimFrame AFTER dispatch,
+  // so we never show stale content from before a video transition.
+}
+
+function bokehAnimFrame(now) {
+  if (!bokehAnimating || dofMode !== 'bokeh') return;
+
+  const dt = Math.min((now - lastBokehTime) / 1000, 0.1);
+  lastBokehTime = now;
+
+  // Exponential smoothing — smooth ease-out that handles direction changes
+  const alpha = 1 - Math.exp(-BOKEH_SMOOTH_SPEED * dt);
+  currentBokehDepth += (targetBokehDepth - currentBokehDepth) * alpha;
+
+  if (Math.abs(currentBokehDepth - targetBokehDepth) < BOKEH_EPSILON) {
+    currentBokehDepth = targetBokehDepth;
+  }
+
+  // During fade-in, animate dofFadeInStrength
+  if (dofFadeInProgress) {
+    const elapsed = (now - dofFadeInStartTime) / 1000;
+    const t = Math.min(elapsed / DOF_FADE_IN_DURATION, 1.0);
+    dofFadeInStrength = t * t; // quadratic ease-in
+    if (t >= 1.0) { dofFadeInProgress = false; dofFadeInStrength = 1.0; }
+  }
+
+  const strength = dofFadeInProgress ? dofFadeInStrength : 1.0;
+  dispatchBokeh(currentBokehDepth, strength);
+
+  // Show canvas only after a fresh render — prevents stale content flash
+  gpuCanvas.style.display = 'block';
+  dofCanvas.style.display = 'none';
+  img.style.opacity = '0';
+
+  const needsMore = Math.abs(currentBokehDepth - targetBokehDepth) > BOKEH_EPSILON || dofFadeInProgress;
+  if (needsMore) {
+    requestAnimationFrame(bokehAnimFrame);
+  } else {
+    bokehAnimating = false;
+  }
+}
+
+function dispatchBokeh(focusDepth, strength, bindGroup) {
+  const data = new ArrayBuffer(32);
+  const f32 = new Float32Array(data);
+  const u32 = new Uint32Array(data);
+  f32[0] = focusDepth;
+  u32[1] = imgW;
+  u32[2] = imgH;
+  f32[3] = 12.0;  // maxCoC — capped to prevent extreme blur
+  f32[4] = 2.0;   // highlightPow
+  f32[5] = 18.0;  // cocMult — gentler depth sensitivity
+  f32[6] = strength != null ? strength : 1.0;
+
+  gpuDevice.queue.writeBuffer(gpuUniformBuf, 0, data);
+
+  const encoder = gpuDevice.createCommandEncoder();
+  const compute = encoder.beginComputePass();
+  compute.setPipeline(gpuComputePipeline);
+  compute.setBindGroup(0, bindGroup || gpuComputeBindGroup);
+  compute.dispatchWorkgroups(Math.ceil(imgW / 8), Math.ceil(imgH / 8));
+  compute.end();
+
+  const render = encoder.beginRenderPass({
+    colorAttachments: [{
+      view: gpuCtx.getCurrentTexture().createView(),
+      loadOp: 'clear', storeOp: 'store',
+    }],
+  });
+  render.setPipeline(gpuRenderPipeline);
+  render.setBindGroup(0, gpuRenderBindGroup);
+  render.draw(3);
+  render.end();
+
+  gpuDevice.queue.submit([encoder.finish()]);
+}
+
+function dispatchWarp() {
+  const data = new ArrayBuffer(16);
+  const u32 = new Uint32Array(data);
+  u32[0] = imgW;
+  u32[1] = imgH;
+  gpuDevice.queue.writeBuffer(gpuWarpUniformBuf, 0, data);
+
+  // Ping-pong: read from tex[warpPingPong], write to tex[1 - warpPingPong]
+  const encoder = gpuDevice.createCommandEncoder();
+  const pass = encoder.beginComputePass();
+  pass.setPipeline(gpuWarpComputePipeline);
+  pass.setBindGroup(0, gpuWarpBindGroup[warpPingPong]);
+  pass.dispatchWorkgroups(Math.ceil(imgW / 8), Math.ceil(imgH / 8));
+  pass.end();
+  gpuDevice.queue.submit([encoder.finish()]);
+  warpPingPong = 1 - warpPingPong; // flip — now warpPingPong points to the latest output
+}
+
+function processVideoFrame(now, metadata) {
+  if (!videoDofFading || !videoPlaying) return;
+
+  // Update DOF strength (linear fade 1→0 over duration)
+  const elapsed = (now - videoDofStartTime) / 1000;
+  videoDofStrength = Math.max(0.0, 1.0 - elapsed / VIDEO_DOF_FADE_DURATION);
+
+  // Upload current video frame to GPU
+  const videoEl = document.getElementById('video-overlay');
+  createImageBitmap(videoEl, { resizeWidth: imgW, resizeHeight: imgH, resizeQuality: 'high' })
+    .then(bm => {
+      gpuDevice.queue.copyExternalImageToTexture({ source: bm }, { texture: gpuOriginalTex }, [imgW, imgH]);
+      bm.close();
+
+      // Upload flow frame and warp depth if flow video is playing
+      let useWarped = false;
+      if (videoFlowEl && videoFlowEl.src && !videoFlowEl.paused && videoFlowEl.readyState >= 2) {
+        try {
+          createImageBitmap(videoFlowEl, { resizeWidth: imgW, resizeHeight: imgH, resizeQuality: 'high' })
+            .then(flowBm => {
+              gpuDevice.queue.copyExternalImageToTexture({ source: flowBm }, { texture: gpuFlowTex }, [imgW, imgH]);
+              flowBm.close();
+              dispatchWarp(); // advances warpPingPong
+              dispatchBokeh(currentBokehDepth >= 0 ? currentBokehDepth : 0.5, videoDofStrength, gpuComputeBindGroupWarped[warpPingPong]);
+              continueOrStopVideoFrame(videoEl);
+            })
+            .catch(() => {
+              dispatchBokeh(currentBokehDepth >= 0 ? currentBokehDepth : 0.5, videoDofStrength);
+              continueOrStopVideoFrame(videoEl);
+            });
+          return; // async path handles continuation
+        } catch (e) { /* fall through to non-flow path */ }
+      }
+
+      // No flow — use static depth
+      dispatchBokeh(currentBokehDepth >= 0 ? currentBokehDepth : 0.5, videoDofStrength);
+      continueOrStopVideoFrame(videoEl);
+    })
+    .catch(() => {
+      // Frame not ready — try next
+      if (videoDofFading && videoPlaying) {
+        videoEl.requestVideoFrameCallback(processVideoFrame);
+      }
+    });
+}
+
+function continueOrStopVideoFrame(videoEl) {
+  if (videoDofStrength <= 0.001) {
+    // DOF fully faded — switch to raw video
+    videoDofFading = false;
+    gpuCanvas.style.display = 'none';
+    gpuCanvas.style.zIndex = '';
+    videoEl.style.visibility = 'visible';
+    if (videoFlowEl && videoFlowEl.src) {
+      videoFlowEl.pause();
+      videoFlowEl.removeAttribute('src');
+    }
+    return;
+  }
+  // Request next frame
+  if (videoDofFading && videoPlaying) {
+    videoEl.requestVideoFrameCallback(processVideoFrame);
+  }
+}
+
+function applyBlurDOF(px, py) {
+  if (!depthData || !dofCtx) return;
+  const depth = depthData[py * imgW + px];
+  const zoneSize = 256 / DOF_ZONES;
+  const zone = Math.min(Math.floor(depth / zoneSize), DOF_ZONES - 1);
+  if (zone === currentFocusZone) return;
+  currentFocusZone = zone;
+  const composite = dofComposites[zone];
+  if (!composite) return;
+  dofCtx.putImageData(composite, 0, 0);
+  dofCanvas.style.display = 'block';
+  if (gpuCanvas) gpuCanvas.style.display = 'none';
+  img.style.opacity = '0';
+}
+
+function updateDOFButton() {
+  const btn = document.getElementById('dof-toggle');
+  if (!btn) return;
+  btn.classList.toggle('active', dofMode !== 'off');
+  const labels = { off: 'DOF', blur: 'DOF:Blur', bokeh: 'DOF:Bokeh' };
+  btn.innerHTML = '<kbd>D</kbd>' + (labels[dofMode] || 'DOF');
+}
+
+function recomputeDOFForCurrentImage(blurredSrc, depthSrc) {
+  if (!depthData && !depthSrc) return;
+
+  const doRecompute = () => {
+    const newOrig = new Image();
+    newOrig.onload = () => {
+      const oc = document.createElement('canvas');
+      oc.width = imgW; oc.height = imgH;
+      const octx = oc.getContext('2d');
+      octx.drawImage(newOrig, 0, 0, imgW, imgH);
+      originalPixels = octx.getImageData(0, 0, imgW, imgH);
+
+      const loadBlurred = (src) => {
+        const bi = new Image();
+        bi.onload = () => {
+          const bc = document.createElement('canvas');
+          bc.width = imgW; bc.height = imgH;
+          const bctx = bc.getContext('2d');
+          bctx.drawImage(bi, 0, 0, imgW, imgH);
+          blurredPixels = bctx.getImageData(0, 0, imgW, imgH);
+          currentFocusZone = -1;
+          precomputeDOF();
+        };
+        bi.src = src;
+      };
+
+      if (blurredSrc) {
+        loadBlurred(blurredSrc);
+      } else {
+        const bc = document.createElement('canvas');
+        bc.width = imgW; bc.height = imgH;
+        const bctx = bc.getContext('2d');
+        bctx.filter = 'blur(' + CSS_BLUR_PX + 'px)';
+        bctx.drawImage(newOrig, 0, 0, imgW, imgH);
+        blurredPixels = bctx.getImageData(0, 0, imgW, imgH);
+        currentFocusZone = -1;
+        precomputeDOF();
+      }
+
+      // Update GPU textures for bokeh (original + depth if changed)
+      if (bokehAvailable) {
+        bokehTexturesReady = false;
+        currentBokehDepth = -1;
+        targetBokehDepth = -1;
+        Promise.all([
+          uploadImageToGPU(LAYERS['1'], gpuOriginalTex),
+          depthSrc ? uploadImageToGPU(depthSrc, gpuDepthTex) : Promise.resolve(),
+        ]).then(() => {
+          bokehTexturesReady = true;
+          if (lastMousePx >= 0 && dofMode === 'bokeh' && !pendingDofFadeIn) applyBokehDOF(lastMousePx, lastMousePy);
+        });
+      }
+    };
+    newOrig.src = LAYERS['1'];
+  };
+
+  if (depthSrc) {
+    // Reload CPU depth data from new per-state depth source
+    const depthImg = new Image();
+    depthImg.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = imgW; c.height = imgH;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(depthImg, 0, 0, imgW, imgH);
+      const d = ctx.getImageData(0, 0, imgW, imgH);
+      depthData = new Uint8Array(imgW * imgH);
+      for (let i = 0; i < imgW * imgH; i++) depthData[i] = d.data[i * 4];
+      doRecompute();
+    };
+    depthImg.src = depthSrc;
+  } else {
+    doRecompute();
+  }
+}
+
+function clearDOF() {
+  dofCanvas.style.display = 'none';
+  if (gpuCanvas) gpuCanvas.style.display = 'none';
+  img.style.opacity = '1';
+  currentFocusZone = -1;
+  bokehAnimating = false;
+  targetBokehDepth = -1;
+  currentBokehDepth = -1;
+  dofFadeInProgress = false;
+  pendingDofFadeIn = false;
+}
+
+function toggleDOF() {
+  if (!DEPTH_B64) return;
+  if (dofMode === 'off') {
+    dofMode = bokehAvailable ? 'bokeh' : 'blur';
+  } else if (dofMode === 'bokeh') {
+    clearDOF();
+    dofMode = 'blur';
+  } else {
+    dofMode = 'off';
+  }
+  updateDOFButton();
+  if (dofMode !== 'off' && lastMousePx >= 0) {
+    if (dofMode === 'bokeh') applyBokehDOF(lastMousePx, lastMousePy);
+    else applyBlurDOF(lastMousePx, lastMousePy);
+  }
+  if (dofMode === 'off') clearDOF();
+}
+
+// ── Depth Reprojection 3D ────────────────────────────────────
+
+function mat4Perspective(fovY, aspect, near, far) {
+  const f = 1.0 / Math.tan(fovY / 2);
+  const nf = 1 / (near - far);
+  return new Float32Array([
+    f / aspect, 0, 0, 0,
+    0, f, 0, 0,
+    0, 0, far * nf, -1,
+    0, 0, far * near * nf, 0,
+  ]);
+}
+
+function mat4RotationY(angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return new Float32Array([
+    c, 0, -s, 0,
+    0, 1, 0, 0,
+    s, 0, c, 0,
+    0, 0, 0, 1,
+  ]);
+}
+
+function mat4RotationX(angle) {
+  const c = Math.cos(angle), s = Math.sin(angle);
+  return new Float32Array([
+    1, 0, 0, 0,
+    0, c, s, 0,
+    0, -s, c, 0,
+    0, 0, 0, 1,
+  ]);
+}
+
+function mat4Multiply(a, b) {
+  const out = new Float32Array(16);
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 4; j++) {
+      out[j * 4 + i] =
+        a[0 * 4 + i] * b[j * 4 + 0] +
+        a[1 * 4 + i] * b[j * 4 + 1] +
+        a[2 * 4 + i] * b[j * 4 + 2] +
+        a[3 * 4 + i] * b[j * 4 + 3];
+    }
+  }
+  return out;
+}
+
+function buildReprojMesh() {
+  const vertexCount = imgW * imgH;
+  const vertexData = new Uint32Array(vertexCount * 2);
+  for (let y = 0; y < imgH; y++) {
+    for (let x = 0; x < imgW; x++) {
+      const idx = (y * imgW + x) * 2;
+      vertexData[idx] = x;
+      vertexData[idx + 1] = y;
+    }
+  }
+
+  const maxIndices = (imgW - 1) * (imgH - 1) * 6;
+  const indexData = new Uint32Array(maxIndices);
+  let indexCount = 0;
+  const DEPTH_THRESHOLD = 15;
+
+  for (let y = 0; y < imgH - 1; y++) {
+    for (let x = 0; x < imgW - 1; x++) {
+      const i00 = y * imgW + x;
+      const i10 = i00 + 1;
+      const i01 = i00 + imgW;
+      const i11 = i01 + 1;
+
+      const d00 = depthData[i00];
+      const d10 = depthData[i10];
+      const d01 = depthData[i01];
+      const d11 = depthData[i11];
+
+      const maxDiff = Math.max(
+        Math.abs(d00 - d10),
+        Math.abs(d00 - d01),
+        Math.abs(d10 - d11),
+        Math.abs(d01 - d11),
+        Math.abs(d00 - d11),
+        Math.abs(d10 - d01)
+      );
+
+      if (maxDiff > DEPTH_THRESHOLD) continue;
+
+      indexData[indexCount++] = i00;
+      indexData[indexCount++] = i10;
+      indexData[indexCount++] = i01;
+      indexData[indexCount++] = i10;
+      indexData[indexCount++] = i11;
+      indexData[indexCount++] = i01;
+    }
+  }
+
+  reprojVertexBuf = gpuDevice.createBuffer({
+    size: vertexData.byteLength,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    mappedAtCreation: true,
+  });
+  new Uint32Array(reprojVertexBuf.getMappedRange()).set(vertexData);
+  reprojVertexBuf.unmap();
+
+  reprojIndexBuf = gpuDevice.createBuffer({
+    size: indexCount * 4,
+    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    mappedAtCreation: true,
+  });
+  new Uint32Array(reprojIndexBuf.getMappedRange()).set(indexData.subarray(0, indexCount));
+  reprojIndexBuf.unmap();
+
+  reprojIndexCount = indexCount;
+}
+
+function initReprojPipeline() {
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  const shaderModule = gpuDevice.createShaderModule({ code: REPROJ_WGSL });
+
+  reprojUniformBuf = gpuDevice.createBuffer({
+    size: 96,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+
+  reprojDepthStencilTex = gpuDevice.createTexture({
+    size: [imgW, imgH],
+    format: 'depth24plus',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+
+  reprojPipeline = gpuDevice.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: shaderModule,
+      entryPoint: 'vs',
+      buffers: [{
+        arrayStride: 8,
+        attributes: [{ shaderLocation: 0, offset: 0, format: 'uint32x2' }],
+      }],
+    },
+    fragment: {
+      module: shaderModule,
+      entryPoint: 'fs',
+      targets: [{ format }],
+    },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: {
+      format: 'depth24plus',
+      depthWriteEnabled: true,
+      depthCompare: 'less',
+    },
+  });
+
+  const sampler = gpuDevice.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  reprojBindGroup = gpuDevice.createBindGroup({
+    layout: reprojPipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: reprojUniformBuf } },
+      { binding: 1, resource: gpuOriginalTex.createView() },
+      { binding: 2, resource: gpuDepthTex.createView() },
+      { binding: 3, resource: sampler },
+    ],
+  });
+
+  buildReprojMesh();
+
+  // Attach drag listeners once
+  if (!reprojListenersAttached) {
+    reprojListenersAttached = true;
+    gpuCanvas.addEventListener('mousedown', (e) => {
+      if (!reprojMode) return;
+      reprojDragging = true;
+      reprojLastX = e.clientX;
+      reprojLastY = e.clientY;
+      e.preventDefault();
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!reprojDragging || !reprojMode) return;
+      const dx = e.clientX - reprojLastX;
+      const dy = e.clientY - reprojLastY;
+      reprojLastX = e.clientX;
+      reprojLastY = e.clientY;
+      reprojYaw += dx * 0.005;
+      reprojPitch += dy * 0.005;
+      reprojPitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, reprojPitch));
+      renderReproj();
+      updateFaceLabel();
+    });
+    window.addEventListener('mouseup', () => { reprojDragging = false; });
+  }
+}
+
+function renderReproj() {
+  if (!reprojPipeline || !reprojIndexCount) return;
+
+  const aspect = imgW / imgH;
+  const proj = mat4Perspective(reprojFov, aspect, 0.1, 100.0);
+  const rotY = mat4RotationY(reprojYaw);
+  const rotX = mat4RotationX(reprojPitch);
+  const view = mat4Multiply(rotX, rotY);
+  const viewProj = mat4Multiply(proj, view);
+
+  const data = new ArrayBuffer(96);
+  const f32 = new Float32Array(data);
+  f32.set(viewProj, 0);
+  f32[16] = Math.tan(reprojFov / 2);
+  f32[17] = aspect;
+  f32[18] = 5.0;   // depthScale
+  f32[19] = 0.5;   // nearPlane
+  f32[20] = imgW;
+  f32[21] = imgH;
+
+  gpuDevice.queue.writeBuffer(reprojUniformBuf, 0, data);
+
+  const encoder = gpuDevice.createCommandEncoder();
+  const pass = encoder.beginRenderPass({
+    colorAttachments: [{
+      view: gpuCtx.getCurrentTexture().createView(),
+      loadOp: 'clear',
+      clearValue: { r: 0, g: 0, b: 0, a: 1 },
+      storeOp: 'store',
+    }],
+    depthStencilAttachment: {
+      view: reprojDepthStencilTex.createView(),
+      depthLoadOp: 'clear',
+      depthClearValue: 1.0,
+      depthStoreOp: 'store',
+    },
+  });
+
+  pass.setPipeline(reprojPipeline);
+  pass.setBindGroup(0, reprojBindGroup);
+  pass.setVertexBuffer(0, reprojVertexBuf);
+  pass.setIndexBuffer(reprojIndexBuf, 'uint32');
+  pass.drawIndexed(reprojIndexCount);
+  pass.end();
+
+  gpuDevice.queue.submit([encoder.finish()]);
+}
+
+function updateFaceLabel() {
+  if (!reprojFaceLabel) return;
+  // Find closest cube face
+  let bestDist = Infinity, bestName = '';
+  for (const face of CUBE_FACES) {
+    // Normalize yaw difference to [-PI, PI]
+    let dy = reprojYaw - face.yaw;
+    dy = dy - Math.round(dy / (2 * Math.PI)) * 2 * Math.PI;
+    const dp = reprojPitch - face.pitch;
+    const dist = dy * dy + dp * dp;
+    if (dist < bestDist) { bestDist = dist; bestName = face.name; }
+  }
+  if (bestDist < 0.1) {
+    reprojFaceLabel.textContent = bestName;
+  } else {
+    const yDeg = Math.round(reprojYaw * 180 / Math.PI) % 360;
+    const pDeg = Math.round(reprojPitch * 180 / Math.PI);
+    reprojFaceLabel.textContent = yDeg + '\u00B0 / ' + pDeg + '\u00B0';
+  }
+}
+
+function snapToFace(face) {
+  if (!reprojMode) return;
+  reprojYaw = face.yaw;
+  reprojPitch = face.pitch;
+  renderReproj();
+  updateFaceLabel();
+}
+
+function updateReprojButton() {
+  const btn = document.getElementById('reproj-toggle');
+  if (btn) btn.classList.toggle('active', reprojMode);
+}
+
+function toggleReprojMode() {
+  if (!bokehAvailable || !depthData) return;
+  reprojMode = !reprojMode;
+
+  if (reprojMode) {
+    // Initialize pipeline on first use
+    if (!reprojPipeline) initReprojPipeline();
+
+    // Stop DOF
+    clearDOF();
+    bokehAnimating = false;
+
+    // Hide 2D elements
+    img.style.opacity = '0';
+    highlightCanvas.style.display = 'none';
+    dofCanvas.style.display = 'none';
+    tooltip.style.display = 'none';
+    actionHint.style.display = 'none';
+    document.getElementById('sidebar').style.display = 'none';
+
+    // Show gpuCanvas with pointer events for drag
+    gpuCanvas.style.display = 'block';
+    gpuCanvas.style.pointerEvents = 'auto';
+    gpuCanvas.style.zIndex = '10';
+    gpuCanvas.style.cursor = 'grab';
+
+    // Reset camera to front
+    reprojYaw = 0;
+    reprojPitch = 0;
+
+    // Create face label overlay
+    if (!reprojFaceLabel) {
+      reprojFaceLabel = document.createElement('div');
+      reprojFaceLabel.style.cssText =
+        'position:absolute;top:8px;left:8px;z-index:20;' +
+        'background:rgba(0,0,0,0.7);color:#fff;padding:4px 10px;' +
+        'border-radius:4px;font:bold 14px/1.4 monospace;pointer-events:none;';
+      container.appendChild(reprojFaceLabel);
+    }
+    reprojFaceLabel.style.display = 'block';
+
+    renderReproj();
+    updateFaceLabel();
+  } else {
+    // Restore 2D mode
+    gpuCanvas.style.display = 'none';
+    gpuCanvas.style.pointerEvents = '';
+    gpuCanvas.style.zIndex = '';
+    gpuCanvas.style.cursor = '';
+    img.style.opacity = '1';
+    highlightCanvas.style.display = '';
+    if (!cleanMode) document.getElementById('sidebar').style.display = '';
+    if (reprojFaceLabel) reprojFaceLabel.style.display = 'none';
+
+    // Restore DOF if was on
+    if (dofMode !== 'off' && lastMousePx >= 0) {
+      if (dofMode === 'bokeh') applyBokehDOF(lastMousePx, lastMousePy);
+      else applyBlurDOF(lastMousePx, lastMousePy);
+    }
+  }
+
+  updateReprojButton();
+}
+
+// ── Clean mode ───────────────────────────────────────────────
+let cleanMode = false;
+
+function toggleClean() {
+  cleanMode = !cleanMode;
+  const btn = document.getElementById('clean-toggle');
+  if (btn) btn.classList.toggle('active', cleanMode);
+  document.getElementById('sidebar').style.display = cleanMode ? 'none' : '';
+  highlightCanvas.style.display = cleanMode ? 'none' : '';
+  tooltip.style.display = 'none';
+  actionHint.style.display = 'none';
+  container.style.cursor = cleanMode ? 'default' : 'crosshair';
+}
+
+// ── Mouse events ─────────────────────────────────────────────
+container.addEventListener('mousemove', (e) => {
+  if (reprojMode) return;
+  if (!hitmapData) return;
+  const rect = img.getBoundingClientRect();
+  const scaleX = imgW / rect.width;
+  const scaleY = imgH / rect.height;
+  const px = Math.floor((e.clientX - rect.left) * scaleX);
+  const py = Math.floor((e.clientY - rect.top) * scaleY);
+
+  if (px < 0 || py < 0 || px >= imgW || py >= imgH) {
+    tooltip.style.display = 'none';
+    if (currentSegId) { drawHighlight(null); setActiveSidebar(null); currentSegId = null; }
+    lastMousePx = -1; lastMousePy = -1;
+    clearDOF();
+    return;
+  }
+
+  lastMousePx = px; lastMousePy = py;
+
+  // Deferred DOF fade-in after video ends
+  if (pendingDofFadeIn && dofMode === 'bokeh' && bokehAvailable && bokehTexturesReady && depthData) {
+    pendingDofFadeIn = false;
+    dofFadeInProgress = true;
+    dofFadeInStrength = 0.0;
+    dofFadeInStartTime = performance.now();
+    currentBokehDepth = -1; // will snap to target on first frame
+  }
+
+  if (dofMode !== 'off' && depthData) {
+    if (dofMode === 'bokeh') applyBokehDOF(px, py);
+    else applyBlurDOF(px, py);
+  }
+
+  if (cleanMode) return;
+
+  const rawSegId = getSegAtPixel(px, py);
+  const segId = rawSegId ? (SEG_TO_NAME[rawSegId] || rawSegId) : null;
+  if (segId !== currentSegId) {
+    currentSegId = segId;
+    drawHighlight(segId);
+    setActiveSidebar(segId);
+  }
+
+  if (segId) {
+    showTooltip(segId, e.clientX, e.clientY);
+    const action = ACTION_BY_SEG[rawSegId];
+    if (action && !videoPlaying) {
+      const idx = getActionIndex(action);
+      const state = actionStates[idx];
+      const verb = Object.keys(action.states).find(k => k !== state);
+      actionHint.textContent = 'Click to ' + verb + ' ' + (action.label || segId);
+      actionHint.style.display = 'block';
+      container.classList.add('clickable-seg');
+    } else {
+      actionHint.style.display = 'none';
+      container.classList.remove('clickable-seg');
+    }
+  } else {
+    tooltip.style.display = 'none';
+    actionHint.style.display = 'none';
+    container.classList.remove('clickable-seg');
+  }
+});
+
+container.addEventListener('mouseleave', () => {
+  if (reprojMode) return;
+  tooltip.style.display = 'none';
+  drawHighlight(null);
+  setActiveSidebar(null);
+  currentSegId = null;
+  clearDOF();
+  actionHint.style.display = 'none';
+});
+
+// ── Sidebar ──────────────────────────────────────────────────
+function buildSidebar() {
+  const list = document.getElementById('seg-list');
+  SEGMENTS.forEach(seg => {
+    const displayId = seg.name || seg.id;
+    const row = document.createElement('div');
+    row.className = 'seg-row';
+    row.dataset.id = displayId;
+    row.innerHTML =
+      '<div class="swatch" style="background:' + seg.color + '"></div>' +
+      '<span class="label">' + displayId + '</span>' +
+      '<span class="area">' + seg.area + '</span>';
+    row.addEventListener('mouseenter', () => { currentSegId = displayId; drawHighlight(displayId); });
+    row.addEventListener('mouseleave', () => { currentSegId = null; drawHighlight(null); });
+    list.appendChild(row);
+  });
+}
+
+function setActiveSidebar(segId) {
+  document.querySelectorAll('.seg-row').forEach(r => {
+    r.classList.toggle('active', r.dataset.id === segId);
+  });
+  if (segId) {
+    const active = document.querySelector('.seg-row.active');
+    if (active) active.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+}
+
+// ── Video Interactions ───────────────────────────────────────
+const INTERACTIONS = D.interactions || null;
+const VIDEOS = D.videos || {};
+let ACTION_BY_SEG = {};
+const actionStates = {};
+const actionHint = document.getElementById('action-hint');
+let videoPlaying = false;
+
+function rebuildActionTriggers() {
+  ACTION_BY_SEG = {};
+  if (!INTERACTIONS) return;
+  INTERACTIONS.forEach(action => {
+    action.trigger.forEach(name => {
+      const segIds = NAME_TO_SEGS[name] || [name];
+      segIds.forEach(segId => { ACTION_BY_SEG[segId] = action; });
+    });
+  });
+}
+
+function getActionIndex(action) {
+  return INTERACTIONS ? INTERACTIONS.indexOf(action) : -1;
+}
+
+if (INTERACTIONS) {
+  INTERACTIONS.forEach((action, i) => { actionStates[i] = action.initialState || 'open'; });
+  rebuildActionTriggers();
+
+  const videoEl = document.getElementById('video-overlay');
+
+  container.addEventListener('click', (e) => {
+    if (reprojMode) return;
+    if (videoPlaying || !hitmapData) return;
+    const rect = img.getBoundingClientRect();
+    const scaleX = imgW / rect.width;
+    const scaleY = imgH / rect.height;
+    const px = Math.floor((e.clientX - rect.left) * scaleX);
+    const py = Math.floor((e.clientY - rect.top) * scaleY);
+    const segId = getSegAtPixel(px, py);
+    if (!segId) return;
+
+    const action = ACTION_BY_SEG[segId];
+    if (!action) return;
+
+    const idx = getActionIndex(action);
+    const state = actionStates[idx];
+    const cfg = action.states[state];
+    if (!cfg || !VIDEOS[cfg.video]) return;
+
+    videoPlaying = true;
+    actionHint.style.display = 'none';
+    tooltip.style.display = 'none';
+    drawHighlight(null);
+
+    const wasDofBokeh = (dofMode === 'bokeh' && bokehAvailable && bokehTexturesReady);
+
+    videoEl.src = VIDEOS[cfg.video];
+    videoEl.style.display = 'block';
+
+    if (wasDofBokeh) {
+      // DOF fade-out: apply DOF to video frames, fading over 5s
+      videoDofFading = true;
+      videoDofStrength = 1.0;
+      videoDofStartTime = performance.now();
+      bokehAnimating = false; // stop normal bokeh loop
+
+      // Seed ping-pong: copy current depth into warped tex[0] so flow accumulates from it
+      warpPingPong = 0;
+      {
+        const enc = gpuDevice.createCommandEncoder();
+        enc.copyTextureToTexture(
+          { texture: gpuDepthTex },
+          { texture: gpuWarpedDepthTex[0] },
+          [imgW, imgH]
+        );
+        gpuDevice.queue.submit([enc.finish()]);
+      }
+
+      // Load flow video if available
+      const flowKey = cfg.video.replace(/\.mp4$/, '-flow.mp4');
+      if (VIDEOS[flowKey] && videoFlowEl) {
+        videoFlowEl.src = VIDEOS[flowKey];
+        videoFlowEl.play().catch(() => {});
+      }
+
+      // Hide raw video, show gpuCanvas above it
+      videoEl.style.visibility = 'hidden';
+      gpuCanvas.style.display = 'block';
+      gpuCanvas.style.zIndex = '10';
+      img.style.opacity = '0';
+
+      // Start frame processing
+      videoEl.requestVideoFrameCallback(processVideoFrame);
+    } else {
+      clearDOF();
+    }
+
+    videoEl.play();
+
+    videoEl.onended = () => {
+      // Stop any video DOF processing
+      videoDofFading = false;
+      if (videoFlowEl && videoFlowEl.src) {
+        videoFlowEl.pause();
+        videoFlowEl.removeAttribute('src');
+      }
+      gpuCanvas.style.zIndex = '';
+
+      const cap = document.createElement('canvas');
+      cap.width = videoEl.videoWidth;
+      cap.height = videoEl.videoHeight;
+      cap.getContext('2d').drawImage(videoEl, 0, 0);
+      const lastFrame = cap.toDataURL('image/png');
+      img.src = lastFrame;
+
+      videoEl.style.display = 'none';
+      videoEl.style.visibility = '';
+      videoPlaying = false;
+      const newState = cfg.next;
+      actionStates[idx] = newState;
+
+      if (STATE_DATA[newState]) {
+        swapSegmentationState(newState);
+      } else {
+        restoreDefaultState();
+      }
+
+      swapLayersForState(STATE_DATA[newState] ? newState : null);
+      LAYERS['1'] = lastFrame;
+      if (currentLayerKey === '1') img.src = lastFrame;
+
+      // Hide DOF canvases — DOF will fade in on mouse move
+      clearDOF();
+
+      // Mark bokeh textures stale SYNCHRONOUSLY before any async work
+      if (bokehAvailable) bokehTexturesReady = false;
+
+      // Always update depth/blur data for current state so DOF stays in sync
+      // Set pendingDofFadeIn so DOF fades in slowly when mouse moves
+      {
+        const sd = STATE_DATA[newState];
+        const blurSrc = sd && sd.blurredB64 ? sd.blurredB64 : BLURRED_B64;
+        const depthSrc = sd && sd.depthB64 ? sd.depthB64 : DEPTH_B64;
+        if (depthSrc) recomputeDOFForCurrentImage(blurSrc, depthSrc);
+      }
+      if (dofMode !== 'off') pendingDofFadeIn = true;
+    };
+  });
+}
+</script>
+<script>/**
+ * Asset cache loader — inlined into viewer.html before client.js.
+ * Checks IndexedDB for cached assets by content hash, falls back to viewer-data.js.
+ * Reconstructs window.__VIEWER_DATA__ so client.js works unchanged.
+ */
+(async function () {
+  const DB_NAME = 'igen-viewer-cache';
+  const STORE = 'assets';
+  const EVICT_MS = 7 * 86400000; // 7 days
+
+  const inline = window.__VIEWER_INLINE__;
+  const manifest = window.__VIEWER_MANIFEST__;
+  const statusEl = document.getElementById('loading-status');
+  const setStatus = (s) => { if (statusEl) statusEl.textContent = s; };
+
+  // — IndexedDB helpers —
+  function openDB() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  function getAll(db, hashes) {
+    return new Promise((resolve) => {
+      const out = {};
+      if (!hashes.length) { resolve(out); return; }
+      const tx = db.transaction(STORE, 'readonly');
+      const store = tx.objectStore(STORE);
+      let n = hashes.length;
+      for (const h of hashes) {
+        const r = store.get(h);
+        r.onsuccess = () => { if (r.result) out[h] = r.result.data; if (!--n) resolve(out); };
+        r.onerror = () => { if (!--n) resolve(out); };
+      }
+    });
+  }
+
+  function putAll(db, entries) {
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      const now = Date.now();
+      for (const [h, data] of Object.entries(entries)) store.put({ data, ts: now }, h);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  }
+
+  function touchAll(db, hashes) {
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const now = Date.now();
+    for (const h of hashes) {
+      const r = store.get(h);
+      r.onsuccess = () => { if (r.result) store.put({ data: r.result.data, ts: now }, h); };
+    }
+  }
+
+  function evict(db) {
+    const cutoff = Date.now() - EVICT_MS;
+    const tx = db.transaction(STORE, 'readwrite');
+    const store = tx.objectStore(STORE);
+    const r = store.openCursor();
+    r.onsuccess = () => { const c = r.result; if (c) { if (c.value.ts < cutoff) c.delete(); c.continue(); } };
+  }
+
+  // — Reconstruct full data object from inline + cached assets —
+  function reconstruct(cached) {
+    const data = {
+      hitmap: inline.hitmap,
+      segments: inline.segments,
+      interactions: inline.interactions,
+      hitmapB64: cached[manifest.hitmapB64] || null,
+      hitmapRawB64: cached[manifest.hitmapRawB64] || null,
+      layers: Object.assign({}, inline.layers),
+      stateData: {},
+      videos: {},
+    };
+    for (const [key, h] of Object.entries(manifest)) {
+      const val = cached[h];
+      if (!val) continue;
+      if (key.startsWith('layers.')) {
+        data.layers[key.slice(7)] = val;
+      } else if (key.startsWith('videos.')) {
+        data.videos[key.slice(7)] = val;
+      } else if (key.startsWith('stateData.')) {
+        const dot2 = key.indexOf('.', 10);
+        const stateId = key.slice(10, dot2);
+        const prop = key.slice(dot2 + 1);
+        if (!data.stateData[stateId]) data.stateData[stateId] = Object.assign({}, inline.stateData[stateId]);
+        data.stateData[stateId][prop] = val;
+      }
+    }
+    // Ensure stateData entries without cached props still get inline data
+    for (const [sid, sd] of Object.entries(inline.stateData || {})) {
+      if (!data.stateData[sid]) data.stateData[sid] = Object.assign({}, sd);
+    }
+    return data;
+  }
+
+  // — Load viewer-data.js via script tag (works with file://) —
+  function loadDataScript() {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = 'viewer-data.js';
+      s.onload = resolve;
+      s.onerror = () => reject(new Error('Failed to load viewer-data.js'));
+      document.head.appendChild(s);
+    });
+  }
+
+  // — Main loading flow —
+  const hashes = [...new Set(Object.values(manifest))];
+  let cached = {};
+
+  try {
+    setStatus('Checking cache\u2026');
+    const db = await openDB();
+    cached = await getAll(db, hashes);
+    const hits = Object.keys(cached).length;
+
+    if (hits === hashes.length) {
+      setStatus('Loaded from cache');
+      touchAll(db, hashes);
+      evict(db);
+    } else {
+      setStatus('Loading assets (' + (hashes.length - hits) + ' new)\u2026');
+      await loadDataScript();
+      const fresh = window.__VIEWER_ASSETS__;
+      const toCache = {};
+      for (const h of hashes) {
+        if (!cached[h] && fresh[h]) { cached[h] = fresh[h]; toCache[h] = fresh[h]; }
+      }
+      setStatus('Caching\u2026');
+      await putAll(db, toCache);
+      evict(db);
+      delete window.__VIEWER_ASSETS__; // free memory
+    }
+  } catch (e) {
+    // IndexedDB unavailable — load directly
+    setStatus('Loading assets\u2026');
+    try { await loadDataScript(); } catch (_) { /* already loaded or embedded */ }
+    if (window.__VIEWER_ASSETS__) {
+      for (const h of hashes) { if (!cached[h]) cached[h] = window.__VIEWER_ASSETS__[h]; }
+      delete window.__VIEWER_ASSETS__;
+    }
+  }
+
+  // Reconstruct and expose for client.js
+  window.__VIEWER_DATA__ = reconstruct(cached);
+
+  // Remove loading overlay
+  const overlay = document.getElementById('loading-overlay');
+  if (overlay) overlay.remove();
+
+  // Inject client.js
+  const clientCode = document.getElementById('client-code');
+  if (clientCode) {
+    const s = document.createElement('script');
+    s.textContent = clientCode.textContent;
+    document.body.appendChild(s);
+  }
+})();
+</script>
+</body>
+</html>
